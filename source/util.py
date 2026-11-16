@@ -1,1 +1,109 @@
+import re
+import unicodedata
+from dataclasses import dataclass
+from enum import Enum
+
+_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+def merge_table(base: str | None, extra: str | None) -> str:
+    base = (base or "").strip()
+    extra = (extra or "").strip()
+    if not base:
+        return extra
+    if not extra:
+        return base
+
+    def rows(text: str) -> list[str]:
+        return [l for l in text.splitlines() if l.strip()]
+
+    def cells(line: str) -> list[str]:
+        line = line.strip()
+        if line.startswith("|"):
+            line = line[1:]
+        if line.endswith("|"):
+            line = line[:-1]
+        return [c.strip() for c in line.split("|")]
+
+    def norm(s: str) -> str:
+        s = unicodedata.normalize("NFKC", s)
+        return re.sub(r"[\s\u00a0\u3000\u00ad]+", "", s).lower()
+
+    base_rows = rows(base)
+    extra_rows = rows(extra)
+
+    base_header = cells(base_rows[0]) if len(base_rows) >= 2 and _SEP_RE.match(base_rows[1]) else None
+
+    skip = 0
+    if len(extra_rows) >= 2 and _SEP_RE.match(extra_rows[1]):
+        if base_header is None:
+            skip = 2
+        else:
+            eh = cells(extra_rows[0])
+            if len(eh) == len(base_header):
+                a = [norm(c) for c in base_header]
+                b = [norm(c) for c in eh]
+                same = sum(1 for x, y in zip(a, b) if x == y)
+                if same == len(a) or (same >= len(a) - 1 and same / len(a) >= 0.6):
+                    skip = 2
+
+    body = [l for l in extra_rows[skip:] if not _SEP_RE.match(l)]
+    if not body:
+        return base
+
+    return base + "\n" + "\n".join(body)
+
+
+def same_table_header(t1: str|None , t2: str|None, tolerance: float = 0.6) -> bool:
+    def header(text: str|None) -> list[str] | None:
+        lines = [l for l in (text or "").strip().splitlines() if l.strip()]
+        if len(lines) < 2 or not _SEP_RE.match(lines[1]):
+            return None
+        line = lines[0].strip()
+        if line.startswith("|"):
+            line = line[1:]
+        if line.endswith("|"):
+            line = line[:-1]
+        return [c.strip() for c in line.split("|")]
+
+    def norm(s: str) -> str:
+        s = unicodedata.normalize("NFKC", s)
+        return re.sub(r"[\s\u00a0\u3000\u00ad]+", "", s).lower()
+
+    h1, h2 = header(t1), header(t2)
+    if not h1 or not h2 or len(h1) != len(h2):
+        return False
+
+    a = [norm(c) for c in h1]
+    b = [norm(c) for c in h2]
+    if a == b:
+        return True
+    if tolerance >= 1.0:
+        return False
+
+    same = sum(1 for x, y in zip(a, b) if x == y)
+    return same >= len(a) - 1 and same / len(a) >= tolerance
+
+def is_toc_or_noise(text: str):
+    dots = text.count('...') + text.count('…')
+    if dots >= 5:
+        return True
+    digits_ratio = len(re.findall(r'\d', text)) / max(len(text), 1)
+    if digits_ratio > 0.2:
+        return True
+    return False
+
+def replace_first_remove_rest(
+        text: str,
+        target: str,
+        replacement: str,
+) -> str:
+    first_index = text.find(target)
+
+    if first_index == -1:
+        return text
+
+    before = text[:first_index]
+    after = text[first_index + len(target):]
+    after = after.replace(target, "")
+
+    return before + replacement + after
 

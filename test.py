@@ -1,0 +1,20 @@
+import asyncio
+from concurrent.futures import ProcessPoolExecutor
+
+from source.rag import Rag
+
+def run_prepare(path:str):
+    asyncio.run(Rag().prepare(path))
+async def run():
+    # pool=ProcessPoolExecutor(max_workers=1)
+    # loop=asyncio.get_running_loop()
+    #
+    # await asyncio.gather(*[loop.run_in_executor(pool,run_prepare,path) for path in ['/Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf','/Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/从零构建大模型（True PDF，官方原版）.pdf','/Users/sunxin/Downloads/屌丝传（续）_完整长篇第二稿_扩写修订版.pdf','/Users/sunxin/Downloads/约会学 (男士篇) 泳湿小狗 _ PDF.pdf']])
+    obj = Rag()
+    text = await obj.question("在屌丝传中你觉得哪些人物其实并不适合新西兰呢?")
+    with open("test.md", "w", encoding="utf-8") as f:
+        f.write(text)
+    # pool.shutdown()
+
+if __name__ == "__main__":
+    asyncio.run(run())

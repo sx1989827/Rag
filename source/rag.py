@@ -1,7 +1,11 @@
+import asyncio
+from collections.abc import Sequence
+
 import ollama
 
 from source.orchestrate import Orchestrate
-from source.util import is_toc_or_noise
+from source.sparse import encode_corpus_sparse
+from source.util import is_toc_or_noise, generate_embed_text
 import json
 
 from source.parse.parse import Parse
@@ -18,35 +22,39 @@ class Rag:
         obj_db=Database()
         await obj_db.connect()
         db_data:list[DatabaseItem]=[]
+        filter_list: list[Element] = []
+        for item in data:
+            text = (item.get("text") or "").strip()
+            if not text or is_toc_or_noise(text):
+                continue
+            filter_list.append(item)
         index=0
         client=ollama.AsyncClient()
-        for start in range(0,len(data),32):
-            filter_list:list[Element]=[]
-            batch=data[start:start+32]
-            for item in batch:
-                text = (item.get("text") or "").strip()
-                if not text or is_toc_or_noise(text):
-                    continue
-                filter_list.append(item)
-            if not filter_list:
-                continue
-            vector_list = (await client.embed(model="bge-m3", input=[item["text"] for item in filter_list])).embeddings
-            for i,vector in enumerate(vector_list):
-                index=index+1
-                vector_str = json.dumps(vector)
-                item=filter_list[i]
-                db_data.append(DatabaseItem(
-                    ref=item["ref"],
-                    type=item["type"],
-                    sections=item["sections"],
-                    content=item["text"],
-                    payload=item.get("payload", ""),
-                    embedding=vector_str,
-                    page=item["page"],
-                    bbox=DatabaseItemBbox(**item["bbox"]),
-                    path=filename,
-                    index=index
-                ))
+        vector_list=[]
+        input_list: list[str] = []
+        for start in range(0,len(filter_list),32):
+            batch=filter_list[start:start+32]
+            for filter_item in batch:
+                input_list.append(generate_embed_text(filter_item))
+            vector_list += (await client.embed(model="bge-m3", input=[generate_embed_text(item) for item in batch])).embeddings
+        sparse_list = await asyncio.to_thread(encode_corpus_sparse, input_list)
+        for item, vector,sparse in zip(filter_list,vector_list,sparse_list,strict=True):
+            index = index + 1
+            vector_str = json.dumps(vector)
+            db_data.append(DatabaseItem(
+                ref=item["ref"],
+                type=item["type"],
+                sections=item["sections"],
+                content=item["text"],
+                payload=item.get("payload", ""),
+                embedding=vector_str,
+                page=item["page"],
+                bbox=DatabaseItemBbox(**item["bbox"]),
+                path=filename,
+                index=index,
+                sparse=sparse,
+                embed_text=generate_embed_text(item)
+            ))
         await obj_db.write(db_data)
         print("end writing database")
     async def question(self,question: str):

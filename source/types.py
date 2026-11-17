@@ -15,12 +15,14 @@ class Bbox(TypedDict):
     type: str
 class Element(TypedDict):
     type: ElementType
-    payload: NotRequired[str | None]
+    payload: NotRequired[str|None]
     sections: list[str] | None
     text: str
     ref: str | None
     page: int
     bbox: Bbox
+    before_text: str
+    after_text: str
 
 
 
@@ -42,6 +44,8 @@ class DatabaseItem:
     bbox:DatabaseItemBbox
     path:str
     index:int
+    sparse: str | None
+    embed_text:str
 
 class FileType(StrEnum):
     PDF="pdf"
@@ -49,6 +53,7 @@ class FileType(StrEnum):
 
 @dataclass
 class QueryItem:
+    id:int
     sections: list[str] | None
     payload: str | None
     content:str
@@ -57,4 +62,17 @@ class QueryItem:
     type:ElementType
     path:str
     page:int
+    embed_text:str=""
     dist:float|None=None
+
+class CacheItemType(StrEnum):
+    TITLE="title"
+    TABLE="table"
+    IMAGE="image"
+
+@dataclass
+class CacheItem:
+    key:str
+    type:CacheItemType
+    content:str
+    path:str

@@ -2,6 +2,12 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
+import hashlib
+import json
+import re
+import unicodedata
+
+from source.types import Element
 
 _SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 def merge_table(base: str | None, extra: str | None) -> str:
@@ -107,3 +113,25 @@ def replace_first_remove_rest(
 
     return before + replacement + after
 
+
+
+def _norm(s: str | None) -> str:
+    s = unicodedata.normalize("NFKC", s or "")
+    return re.sub(r"\s+", " ", s).strip()
+
+def cache_key(type: str, content:str, title:str) -> str:
+    payload = json.dumps(
+        [type, content, title],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+def file_hash(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+def generate_embed_text(item:Element):
+    if item["type"] == "table":
+        return (item.get("text") or "") + "\n\n" + (item.get("payload") or "")
+    else:
+        return item.get("text") or ""

@@ -10,6 +10,7 @@ from openai import AsyncOpenAI
 import json
 from urllib.parse import quote
 from source.database import Database
+from source.sparse import encode_query_sparse
 from source.types import DatabaseItem, QueryItem
 from source.util import replace_first_remove_rest
 from source.config import USER_PROMPT
@@ -19,6 +20,7 @@ from typing import Any
 import numpy as np
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
 
 @cache
 def _get_reranker():
@@ -55,9 +57,15 @@ class Orchestrate:
     async def _query(self,question: str, top_k: int):
         await self._db.connect()
         question_emb = (await self._ollama.embed(model="bge-m3", input=question)).embeddings[0]
-        question_str = json.dumps(question_emb)
-        all_data=await self._db.query(question_str, top_k)
-        return all_data
+        question_sparse = await asyncio.to_thread(encode_query_sparse, question)
+        dense = await self._db.query(json.dumps(question_emb), top_k)
+        sparse = await self._db.query_sparse(question_sparse, top_k)
+        merged = {item.id: item for item in dense}
+        for item in sparse:
+            merged.setdefault(item.id, item)
+        print(f"dense={len(dense)} sparse={len(sparse)} "
+              f"sparse_only={len(merged) - len(dense)}")
+        return list(merged.values())
     async def _output(self,data: list[QueryItem], question: str):
         if not data:
             return "Not mentioned in the references."
@@ -81,8 +89,8 @@ class Orchestrate:
                 key = f"TABLE_{id}"
                 payload=item.payload if item.payload else ""
                 self._tables[key] = payload
-                preview = "\n".join(payload.strip().splitlines()[:4])
-                context += f"<ref id='{ref_id}'>\n\nTable Id:[{key}]\nTable Description:{item.content}\n\nTable Preview:{preview}\n\n</ref>\n\n"
+                table_content_line_list = payload.strip().splitlines()
+                context += f"<ref id='{ref_id}'>\n\nTable Id:[{key}]\nTable Description:{item.content}\n\nTable Content{f'(rows 1-30 of {len(table_content_line_list)-2} shown)' if len(table_content_line_list) > 32 else "(all rows shown)"}:\n{"\n".join(table_content_line_list[:32]) if len(table_content_line_list) > 32 else payload.strip()}\n\n</ref>\n\n"
                 self._references[ref_id]["payload"] = item.payload
                 self._references[ref_id]["key_id"] = key
             else:
@@ -193,7 +201,7 @@ class Orchestrate:
         return answer
 
     async def _rerank(self,data: list[QueryItem], question: str, size: int):
-        pairs = [(question, item.content) for item in data]
+        pairs = [(question, item.embed_text) for item in data]
         scores: list[float] = await asyncio.to_thread(compute_scores,pairs, normalize=True)  # type: ignore
         arr_all = sorted(zip(data, scores), key=lambda o: o[1], reverse=True)  # type: ignore
         arr = [(d, s) for d, s in arr_all if s >= 0.3]

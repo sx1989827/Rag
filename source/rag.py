@@ -1,12 +1,11 @@
 import asyncio
 from collections.abc import Sequence
 
-import ollama
-
 from source.config import OFFLINE
 from source.orchestrate import Orchestrate
 from source.parse.parse_factory import ParseFactory
-from source.sparse import encode_corpus_sparse
+from source.sparse import encode_corpus
+from source.switch import embed_contents
 from source.util import is_toc_or_noise, generate_embed_text, cache_key
 import json
 
@@ -31,7 +30,6 @@ class Rag:
             if not text or is_toc_or_noise(text):
                 continue
             filter_list.append(item)
-        client=ollama.AsyncClient()
         rows = [(item, (t := generate_embed_text(item)), cache_key("chunk", t, str(OFFLINE))) for item in filter_list]
         cached = await obj_db.query_all_chunks([filename])
         cache = {c.chunk_hash: (c.embedding, c.sparse) for c in cached}
@@ -39,12 +37,9 @@ class Rag:
         new_vecs: dict[int, tuple[str, str]] = {}
         if misses:
             texts = [t for _, t in misses]
-            dense = []
-            for s in range(0, len(texts), 32):
-                dense += (await client.embed(model="bge-m3", input=texts[s:s + 32])).embeddings
-            sparse = await asyncio.to_thread(encode_corpus_sparse, texts)
+            dense, sparse = await embed_contents(texts)
             for (i, _), d, sp in zip(misses, dense, sparse, strict=True):
-                new_vecs[i] = (json.dumps(d), sp)
+                new_vecs[i] = (d, sp)
         for i,(item, embed_text,chunk_hash) in enumerate(rows):
             embedding, sparse = new_vecs[i] if i in new_vecs else cache[chunk_hash]
             db_data.append(DatabaseItem(

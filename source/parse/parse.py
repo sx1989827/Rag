@@ -106,19 +106,28 @@ class Parse(ABC):
                     ],
                 ),
             ]
-            resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False,
-                                                              temperature=0, response_format=ResponseFormatJSONSchema(
-                type="json_schema",
-                json_schema=JSONSchema(
-                    name="image_description",
-                    strict=True,
-                    schema=IMAGE_DESC_SCHEMA,
-                ),
-            ),extra_body={"enable_thinking": False})
-            result = resp.choices[0].message.content
+            retry_count=1
+            temperature=0
+            while retry_count>=0:
+                try:
+                    resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False,
+                                                                      temperature=temperature,
+                                                                      response_format=ResponseFormatJSONSchema(
+                                                                          type="json_schema",
+                                                                          json_schema=JSONSchema(
+                                                                              name="image_description",
+                                                                              strict=True,
+                                                                              schema=IMAGE_DESC_SCHEMA,
+                                                                          ),
+                                                                      ), extra_body={"enable_thinking": False})
+                    break
+                except:
+                    retry_count-=1
+                    temperature+=0.3
             description = ""
             is_informative = False
             try:
+                result = resp.choices[0].message.content
                 parsed = json.loads(result)
                 is_informative=parsed["is_informative"]
                 description=parsed["description"]
@@ -173,7 +182,7 @@ class Parse(ABC):
                 await self._db.update_book_item(file_hash_item)
         else:
             content_hash = await asyncio.to_thread(generate_content_hash, self._path)
-            file_hash_item = await self._db.query_book_item(content_hash)
+            file_hash_item = await self._db.query_book_item(content_hash=content_hash)
             if file_hash_item:
                 path = Path(file_hash_item.path)
                 if not path.is_file():

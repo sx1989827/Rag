@@ -116,6 +116,7 @@ class PdfParse(Parse):
         hash_path = f"{self._cache_path}/{self._file_hash}.json"
         if Path(hash_path).is_file():
             doc = DoclingDocument.load_from_json(hash_path)
+            doc.load_local_images()
         else:
             result: ConversionResult = await asyncio.to_thread(convertor.convert, self._path)
             doc = result.document

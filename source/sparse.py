@@ -1,6 +1,5 @@
+import json
 from functools import cache
-
-import torch
 from FlagEmbedding import BGEM3FlagModel
 
 SPARSE_DIM = 250002
@@ -24,13 +23,14 @@ def to_sparsevec(weights: dict[str, float]) -> str:
     return "{" + ",".join(f"{i}:{v}" for i, v in items) + f"}}/{SPARSE_DIM}"
 
 
-def encode_corpus_sparse(texts: list[str]) -> list[str]:
+def encode_corpus(texts: list[str]) -> tuple[list[str],list[str]]:
     if not texts:
-        return []
-    out = _get_sparse_model().encode_corpus(texts, return_dense=False, return_sparse=True)
-    return [to_sparsevec(w) for w in out["lexical_weights"]]
+        return [],[]
+    out = _get_sparse_model().encode_corpus(texts, return_dense=True, return_sparse=True)
+    dense = [json.dumps(v.tolist()) for v in out["dense_vecs"]]
+    sparse = [to_sparsevec(w) for w in out["lexical_weights"]]
+    return dense, sparse
 
-
-def encode_query_sparse(text: str) -> str:
-    out = _get_sparse_model().encode_queries([text], return_dense=False, return_sparse=True)
-    return to_sparsevec(out["lexical_weights"][0])
+def encode_query(text: str) -> tuple[str, str]:
+    out = _get_sparse_model().encode_queries([text], return_dense=True, return_sparse=True)
+    return json.dumps(out["dense_vecs"][0].tolist()), to_sparsevec(out["lexical_weights"][0])

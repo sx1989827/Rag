@@ -6,12 +6,12 @@ from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMe
 from openai.types.shared_params.response_format_json_schema import JSONSchema, ResponseFormatJSONSchema
 
 from source.config import BASE_URL,API_KEY,MODEL
-from ollama import AsyncClient
 from openai import AsyncOpenAI
 import json
 from urllib.parse import quote
 from source.database import Database
-from source.sparse import encode_query_sparse
+from source.sparse import encode_query
+from source.switch import embed_query, generate_rerank
 from source.types import DatabaseItem, QueryItem
 from source.util import replace_first_remove_rest
 from source.config import USER_PROMPT
@@ -22,25 +22,6 @@ import numpy as np
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-
-@cache
-def _get_reranker():
-    tok = AutoTokenizer.from_pretrained("BAAI/bge-reranker-v2-m3")
-    model = AutoModelForSequenceClassification.from_pretrained("BAAI/bge-reranker-v2-m3").eval()
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    model.to(device)
-    return tok, model, device
-
-
-@torch.no_grad()
-def compute_scores(pairs, normalize=True, max_length=512):
-    _tok,_model,_device = _get_reranker()
-    inputs = _tok(pairs, padding=True, truncation=True,
-                  return_tensors="pt", max_length=max_length).to(_device)
-    logits = _model(**inputs, return_dict=True).logits.view(-1).float()
-    if normalize:
-        logits = torch.sigmoid(logits)
-    return logits.cpu().tolist()
 class Orchestrate:
     def __init__(self):
         self._codes: dict[str, str] = {}
@@ -49,7 +30,6 @@ class Orchestrate:
         self._references: dict[str, dict[str, Any]] = {}
         self._client = AsyncOpenAI(api_key=API_KEY,base_url=BASE_URL)
         self._db = Database()
-        self._ollama=AsyncClient()
     def _replace_code(self,match: re.Match[str]):
         key = f"CODE_{len(self._codes) + 1}"
         self._codes[key] = match.group(1).strip()
@@ -57,9 +37,8 @@ class Orchestrate:
 
     async def _query(self,question: str, top_k: int):
         await self._db.connect()
-        question_emb = (await self._ollama.embed(model="bge-m3", input=question)).embeddings[0]
-        question_sparse = await asyncio.to_thread(encode_query_sparse, question)
-        dense = await self._db.query(json.dumps(question_emb), top_k)
+        question_emb, question_sparse = await embed_query(question)
+        dense = await self._db.query(question_emb, top_k)
         sparse = await self._db.query_sparse(question_sparse, top_k)
         merged = {item.id: item for item in dense}
         for item in sparse:
@@ -91,7 +70,7 @@ class Orchestrate:
                 payload=item.payload if item.payload else ""
                 self._tables[key] = payload
                 table_content_line_list = payload.strip().splitlines()
-                context += f"<ref id='{ref_id}'>\n\nTable Id:[{key}]\nTable Description:{item.content}\n\nTable Content{f'(rows 1-30 of {len(table_content_line_list)-2} shown)' if len(table_content_line_list) > 32 else "(all rows shown)"}:\n{"\n".join(table_content_line_list[:32]) if len(table_content_line_list) > 32 else payload.strip()}\n\n</ref>\n\n"
+                context += f"<ref id='{ref_id}'>\n\nTable Id:[{key}]\nTable Description:{item.content}\n\nTable Content{f'(rows 1-50 of {len(table_content_line_list)-2} shown)' if len(table_content_line_list) > 52 else "(all rows shown)"}:\n{"\n".join(table_content_line_list[:52]) if len(table_content_line_list) > 52 else payload.strip()}\n\n</ref>\n\n"
                 self._references[ref_id]["payload"] = item.payload
                 self._references[ref_id]["key_id"] = key
             else:
@@ -206,9 +185,7 @@ class Orchestrate:
         return answer
 
     async def _rerank(self,data: list[QueryItem], question: str, size: int):
-        pairs = [(question, item.embed_text) for item in data]
-        scores: list[float] = await asyncio.to_thread(compute_scores,pairs, normalize=True)  # type: ignore
-        arr_all = sorted(zip(data, scores), key=lambda o: o[1], reverse=True)  # type: ignore
+        arr_all = await generate_rerank(question,data)
         arr = [(d, s) for d, s in arr_all if s >= 0.3]
         if len(arr) < size:
             arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]

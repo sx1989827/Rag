@@ -1,15 +1,14 @@
 import os
 from dotenv import load_dotenv
 load_dotenv()
-VERSION=8
-OFFLINE=1
-DB_URI="localhost"
-DB_NAME="sunxin"
-DB_USER="sunxin"
+VERSION=4
+OFFLINE=0
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sunxin@localhost/sunxin")
 API_KEY=os.getenv("AGENT_API_KEY")
 BASE_URL=os.getenv("AGENT_BASE_URL")
 MODEL=os.getenv("AGENT_MODEL")
 MODEL_VLM=os.getenv("AGENT_VLM_MODEL")
+EMBED_MODEL=os.getenv("EMBED_MODEL")
 SYSTEM_PROMPT = """
 You are a strict retrieval-grounded assistant. You MUST respond with a single JSON object and nothing else.
 

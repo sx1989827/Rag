@@ -1,20 +1,26 @@
+from source.util import generate_content_hash
 import asyncio
+import gc
 import json
 import os
 from asyncio import Semaphore
 from concurrent.futures import ProcessPoolExecutor
 
+import torch
+from PIL import Image
 from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
 from docling.datamodel.document import ConversionResult
 from docling_core.types import DoclingDocument
 from openai import AsyncClient
+from openai.types.shared_params.response_format_json_schema import ResponseFormatJSONSchema, JSONSchema
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMessageParam, \
-    ChatCompletionUserMessageParam
+    ChatCompletionUserMessageParam, ChatCompletionContentPartImageParam, ChatCompletionContentPartTextParam
 
 from source.config import TITLE_SYSTEM_PROMPT, TITLE_USER_PROMPT, MODEL, TITLE_SCHEMA, API_KEY, BASE_URL, MODEL_VLM, \
-    TABLE_DESC_SYSTEM_PROMPT, TABLE_DESC_USER_PROMPT, TABLE_DESC_SCHEMA
+    TABLE_DESC_SYSTEM_PROMPT, TABLE_DESC_USER_PROMPT, TABLE_DESC_SCHEMA, IMAGE_DESC_SCHEMA, IMAGE_DESC_SYSTEM_PROMPT, \
+    IMAGE_DESC_USER_PROMPT,VERSION
 from source.database import Database
-from source.util import merge_table, cache_key, file_hash
+from source.util import merge_table, cache_key, to_data_url, image_hash, to_rgb_on_white, generate_file_hash
 
 from source.util import same_table_header
 import re
@@ -24,7 +30,7 @@ import jsbeautifier
 from docling_core.types.doc import TextItem, TableItem, PictureItem, FormulaItem, SectionHeaderItem, DocItemLabel, \
     TitleItem, ImageRefMode
 
-from source.types import Element, ElementType, CacheItem, CacheItemType
+from source.types import Element, ElementType, CacheItem, CacheItemType, BookItem, BookItemStatus
 
 from docling.datamodel.accelerator_options import AcceleratorOptions, AcceleratorDevice
 from docling.datamodel.base_models import InputFormat
@@ -46,6 +52,7 @@ pipeline_options.accelerator_options = AcceleratorOptions(
 )
 pipeline_options.generate_picture_images = True
 pipeline_options.images_scale = 2.0
+pipeline_options.do_picture_classification=True
 convertor = DocumentConverter(
     format_options={
         InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)
@@ -56,46 +63,6 @@ class TitleWrap(TypedDict):
     file_title: str
     meta_title: str
     pages: list[str]
-
-def process_text_node(elements: list[Element], item: TextItem, text: str, sections: list[str], is_like_header: bool):
-    if len(elements) == 0:
-        elements.append({
-            "type": ElementType.TEXT,
-            "text": text,
-            "sections": sections,
-            "ref": item.self_ref,
-            "page": item.prov[0].page_no,
-            "bbox": {
-                "left": item.prov[0].bbox.l,
-                "top": item.prov[0].bbox.t,
-                "type": item.prov[0].bbox.coord_origin
-            },
-            "before_text":"",
-            "after_text":"",
-        })
-        return
-    last_item = elements[-1]
-    if is_like_header or last_item["type"] in ["header", "image", "table"]:
-        elements.append({
-            "type": ElementType.TEXT,
-            "text": text,
-            "sections": sections,
-            "ref": item.self_ref,
-            "page": item.prov[0].page_no,
-            "bbox": {
-                "left": item.prov[0].bbox.l,
-                "top": item.prov[0].bbox.t,
-                "type": item.prov[0].bbox.coord_origin
-            },
-            "before_text": "",
-            "after_text": "",
-        })
-    elif last_item["type"] == "text":
-        if last_item["text"].endswith("\ncode```\n") and text.startswith("\n```code\n"):
-            last_item["text"] = last_item["text"][:-9] + "\n" + text[9:]
-        else:
-            page_mark = f"\ue000{item.prov[0].page_no}\ue001" if item.prov[0].page_no!=last_item["page"] else ""
-            last_item["text"] = last_item["text"] + "\n" + page_mark+text
 
 
 class PdfParse:
@@ -111,6 +78,49 @@ class PdfParse:
         self._client=AsyncClient(api_key=API_KEY,base_url=BASE_URL)
         self._db = Database()
         self._language="english"
+        self._file_hash=""
+        self._content_hash=""
+
+    def _process_text_node(self,elements: list[Element], item: TextItem, text: str, sections: list[str],
+                          is_like_header: bool):
+        if len(elements) == 0:
+            elements.append({
+                "type": ElementType.TEXT,
+                "text": text,
+                "sections": sections,
+                "ref": item.self_ref,
+                "page": item.prov[0].page_no,
+                "bbox": {
+                    "left": item.prov[0].bbox.l,
+                    "top": item.prov[0].bbox.t,
+                    "type": item.prov[0].bbox.coord_origin
+                },
+                "before_text": "",
+                "after_text": ""
+            })
+            return
+        last_item = elements[-1]
+        if is_like_header or last_item["type"] in ["header", "image", "table"]:
+            elements.append({
+                "type": ElementType.TEXT,
+                "text": text,
+                "sections": sections,
+                "ref": item.self_ref,
+                "page": item.prov[0].page_no,
+                "bbox": {
+                    "left": item.prov[0].bbox.l,
+                    "top": item.prov[0].bbox.t,
+                    "type": item.prov[0].bbox.coord_origin
+                },
+                "before_text": "",
+                "after_text": ""
+            })
+        elif last_item["type"] == "text":
+            if last_item["text"].endswith("\ncode```\n") and text.startswith("\n```code\n"):
+                last_item["text"] = last_item["text"][:-9] + "\n" + text[9:]
+            else:
+                page_mark = f"\ue000{item.prov[0].page_no}\ue001" if item.prov[0].page_no != last_item["page"] else ""
+                last_item["text"] = last_item["text"] + "\n" + page_mark + text
     async def _process_table_description(self,key_content:str,title:str,context_before:str,payload:str,context_after:str,sections:str,semaphore:Semaphore):
         async with semaphore:
             messages: list[ChatCompletionMessageParam] = [
@@ -125,10 +135,14 @@ class PdfParse:
                 ),
             ]
             resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False,
-                                                              temperature=0, extra_body={
-                    "json_schema": TABLE_DESC_SCHEMA,
-                    "chat_template_kwargs": {"enable_thinking": False}
-                })
+                                                              temperature=0, response_format=ResponseFormatJSONSchema(
+                type="json_schema",
+                json_schema=JSONSchema(
+                    name="table_description",
+                    strict=True,
+                    schema=TABLE_DESC_SCHEMA,
+                ),
+            ),extra_body={"enable_thinking": False})
             result = resp.choices[0].message.content
             description = ""
             try:
@@ -140,6 +154,47 @@ class PdfParse:
             except json.JSONDecodeError:
                 description = f"{self._title}\n\n{sections}\n\n{context_before}\n\n{title}\n\n{context_after}"
             return description, key_content
+    async def _process_image_description(self,key_content:str,title:str,context_before:str,base64_uri:str,context_after:str,sections:str,semaphore:Semaphore):
+        async with semaphore:
+            user_text = IMAGE_DESC_USER_PROMPT.format(caption=title, before=context_before, after=context_after)
+            messages: list[ChatCompletionMessageParam] = [
+                ChatCompletionSystemMessageParam(
+                    role="system",
+                    content=IMAGE_DESC_SYSTEM_PROMPT.format(language=self._language),
+                ),
+                ChatCompletionUserMessageParam(
+                    role="user",
+                    content=[
+                        ChatCompletionContentPartImageParam(
+                            type="image_url",
+                            image_url={"url": base64_uri},
+                        ),
+                        ChatCompletionContentPartTextParam(type="text", text=user_text),
+                    ],
+                ),
+            ]
+            resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False,
+                                                              temperature=0, response_format=ResponseFormatJSONSchema(
+                type="json_schema",
+                json_schema=JSONSchema(
+                    name="image_description",
+                    strict=True,
+                    schema=IMAGE_DESC_SCHEMA,
+                ),
+            ),extra_body={"enable_thinking": False})
+            result = resp.choices[0].message.content
+            description = ""
+            is_informative = False
+            try:
+                parsed = json.loads(result)
+                is_informative=parsed["is_informative"]
+                description=parsed["description"]
+                type=parsed["image_type"]
+                if is_informative:
+                    description = f"{self._title}\n\n{sections}\n\nCaption:{title}\n\nImage_Type:{type}\n\nDescription:{description}\n\nVisible_Text:{parsed["visible_text"]}"
+            except json.JSONDecodeError:
+                pass
+            return description, key_content,is_informative
     async def _process_title(self,obj_title:TitleWrap,key_title:str):
         print("start requesting title")
         messages: list[ChatCompletionMessageParam] = [
@@ -152,10 +207,14 @@ class PdfParse:
                 content=TITLE_USER_PROMPT.format(file_title=obj_title["file_title"], meta_title=obj_title["meta_title"], pages="\n".join(obj_title["pages"])),
             ),
         ]
-        resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False, temperature=0,extra_body={
-              "json_schema": TITLE_SCHEMA,
-              "chat_template_kwargs": {"enable_thinking": False}
-        })
+        resp = await self._client.chat.completions.create(model=MODEL_VLM, messages=messages, stream=False, temperature=0,response_format=ResponseFormatJSONSchema(
+                type="json_schema",
+                json_schema=JSONSchema(
+                    name="title_description",
+                    strict=True,
+                    schema=TITLE_SCHEMA,
+                ),
+            ),extra_body={"enable_thinking": False})
         result = resp.choices[0].message.content
         try:
             parsed = json.loads(result)
@@ -164,7 +223,7 @@ class PdfParse:
         except json.JSONDecodeError:
             parsed = {"title": obj_title["file_title"]}
         title = parsed["title"]
-        await self._db.write_cache([CacheItem(key=key_title,type=CacheItemType.TITLE,content=title,path=self._path)])
+        await self._db.write_cache([CacheItem(key=key_title,type=CacheItemType.TITLE,content=title,file_content_hash=self._content_hash)])
         return title
     def _process_toc(self):
         doc_mupdf = pymupdf.open(self._pdf_path)
@@ -190,17 +249,47 @@ class PdfParse:
             })
         return tocs,meta_title
     async def _process_content(self,tocs: list[TocItem],meta_title:str):
-        hash = file_hash(self._path)
-        hash_path=f"{self._cache_path}/{hash}.json"
+        file_hash = generate_file_hash(self._path)
+        file_hash_item=await self._db.query_book_item(file_hash)
+        if file_hash_item:
+            path = Path(file_hash_item.path)
+            if not path.is_file():
+                await self._db.update_path(self._path, file_hash_item.path)
+            if file_hash_item.version==VERSION:
+                return
+            else:
+                content_hash = await asyncio.to_thread(generate_content_hash, self._path)
+                file_hash_item.status=BookItemStatus.PROCESSING
+                await self._db.update_book_item(file_hash_item)
+        else:
+            content_hash = await asyncio.to_thread(generate_content_hash, self._path)
+            file_hash_item = await self._db.query_book_item(content_hash)
+            if file_hash_item:
+                path = Path(file_hash_item.path)
+                if not path.is_file():
+                    await self._db.update_path(self._path, file_hash_item.path,file_hash)
+                if file_hash_item.version==VERSION:
+                    return
+                else:
+                    file_hash_item.status = BookItemStatus.PROCESSING
+                    await self._db.update_book_item(file_hash_item)
+            else:
+                file_hash_item=await self._db.write_book_item(BookItem(version=VERSION, file_hash=file_hash, status=BookItemStatus.PROCESSING,path=self._path,content_hash=content_hash))
+                if not file_hash_item:
+                    return
+        self._file_hash=file_hash
+        self._content_hash=content_hash
+        hash_path=f"{self._cache_path}/{file_hash}.json"
         if Path(hash_path).is_file():
             doc = DoclingDocument.load_from_json(hash_path)
         else:
             result: ConversionResult = await asyncio.to_thread(convertor.convert, self._path)
             doc = result.document
-            doc.save_as_json(hash_path+".tmp", image_mode=ImageRefMode.REFERENCED,artifacts_dir=(self._cache_path / f"{hash}_artifacts").resolve())
+            doc.save_as_json(hash_path+".tmp", image_mode=ImageRefMode.REFERENCED,artifacts_dir=(self._cache_path / f"{file_hash}_artifacts").resolve())
             os.replace(hash_path+".tmp",hash_path)
+            gc.collect()
+            torch.mps.empty_cache()
         file_title=doc.name
-        index_img = 0
         sections = []
         items = list(doc.iterate_items())
         obj_title:TitleWrap={
@@ -243,15 +332,19 @@ class PdfParse:
                         "type": item.prov[0].bbox.coord_origin
                     },
                     "before_text": "",
-                    "after_text": "",
+                    "after_text": ""
                 })
 
             elif isinstance(item, PictureItem):
                 img = item.get_image(doc)
-                if img is None or len(item.captions) == 0:
+                if img is None:
                     continue
-                index_img = index_img + 1
-                path = self._img_path / f"{self._pdf_path.name}{index_img}.png"
+                if (meta := item.meta) and (classification := meta.classification) and (predictions:=classification.predictions) and (prediction:=predictions[0]):
+                    if prediction.confidence is not None and prediction.confidence>=0.7 and prediction.class_name in ["logo","icon","signature","stamp","qr_code","bar_code","page_thumbnail","full_page_image"]:
+                        continue
+                rgb = to_rgb_on_white(img)
+                img_hash = image_hash(rgb)
+                path = self._img_path / f"{self._pdf_path.name}_{img_hash[:16]}.png"
                 img.save(path)
                 self._elements.append({
                     "type": ElementType.IMAGE,
@@ -267,6 +360,10 @@ class PdfParse:
                     },
                     "before_text": "",
                     "after_text": "",
+                    "img":{
+                        "base64_uri":to_data_url(rgb),
+                        "hash": img_hash
+                    }
                 })
             elif isinstance(item, FormulaItem):
                 continue
@@ -281,7 +378,10 @@ class PdfParse:
                         sections = obj["sections"]
                         page = item.prov[0].page_no
                         for i in range(-1, -(len(sections) + 1), -1):
-                            last_element = self._elements[i]
+                            try:
+                                last_element = self._elements[i]
+                            except IndexError:
+                                break
                             if last_element["type"] == "header" and last_element["page"] == page and last_element[
                                 "text"] == obj["title"]:
                                 b_find = True
@@ -307,7 +407,7 @@ class PdfParse:
                                     "type": item.prov[0].bbox.coord_origin
                                 },
                                 "before_text": "",
-                                "after_text": "",
+                                "after_text": ""
                             })
                             index = len(self._elements) + index
                             for i in range(index, len(self._elements)):
@@ -325,12 +425,12 @@ class PdfParse:
                                     "type": item.prov[0].bbox.coord_origin
                                 },
                                 "before_text": "",
-                                "after_text": "",
+                                "after_text": ""
                             })
                         b_find = True
                         break
                 if not b_find:
-                    process_text_node(self._elements, item, text, sections, True)
+                    self._process_text_node(self._elements, item, text, sections, True)
             elif isinstance(item, TextItem):
                 if (parent := item.parent) is None or (
                         len(item.text) <= 3 and item.label != DocItemLabel.CODE):  # type: ignore
@@ -358,7 +458,7 @@ class PdfParse:
                         except Exception:
                             text = raw
                         text = "\n```code\n" + text + "\ncode```\n"
-                    process_text_node(self._elements, item, text, sections, False)
+                    self._process_text_node(self._elements, item, text, sections, False)
         new_elements: list[Element] = []
         for index, element in enumerate(self._elements):
             if tocs and not element["sections"]:
@@ -397,7 +497,7 @@ class PdfParse:
                 while pre_index >= 1:
                     last_item = self._elements[pre_index]
                     if last_item["type"] == "text":
-                        element["text"] = last_item["text"][-100:] + "\n\n" + element["text"]
+                        element["before_text"] = last_item["text"][-100:] + "\n\n" + element["before_text"]
                         if len(last_item["text"]) >= 10 or index - pre_index > 3:
                             break
                     pre_index = pre_index - 1
@@ -405,7 +505,7 @@ class PdfParse:
                 while next_index < len(self._elements) - 1:
                     next_item = self._elements[next_index]
                     if next_item["type"] == "text":
-                        element["text"] = element["text"] + "\n\n" + next_item["text"][:100]
+                        element["after_text"] = element["after_text"] + "\n\n" + next_item["text"][:100]
                         if len(next_item["text"]) >= 10 or next_index - index > 3:
                             break
                     next_index = next_index + 1
@@ -415,23 +515,49 @@ class PdfParse:
             new_elements.append(element)
         self._elements = new_elements
         table_keys_dict:dict[str,Element]={}
+        image_keys_dict:dict[str,Element]={}
         for item in self._elements:
             if item["type"] == "table":
                 payload=item.get("payload")
                 if payload:
                     key=cache_key("table",payload,item["text"])
                     table_keys_dict[key] = item
-        table_result_list=await self._db.query_cache(list(table_keys_dict))
+            elif item["type"] == "image":
+                img=item.get("img")
+                if img:
+                    key=cache_key("image",img["hash"],item["text"])
+                    image_keys_dict[key] = item
+        table_result_list,image_result_list=await asyncio.gather(self._db.query_cache(list(table_keys_dict)),self._db.query_cache(list(image_keys_dict)))
         for cache_item in table_result_list:
             if table_keys_dict.get(cache_item.key):
                 table_keys_dict[cache_item.key]["text"]=cache_item.content
                 table_keys_dict.pop(cache_item.key)
+        for cache_item in image_result_list:
+            if image_keys_dict.get(cache_item.key):
+                image_keys_dict[cache_item.key]["text"]=cache_item.content
+                image_keys_dict.pop(cache_item.key)
         semaphore = asyncio.Semaphore(5)
         table_request_list=await asyncio.gather(*[self._process_table_description(key,item["text"],item["before_text"],item["payload"],item["after_text"]," ".join(item["sections"] or []),semaphore) for key,item in table_keys_dict.items()])
         for (request_description,request_key) in table_request_list:
             table_keys_dict[request_key]["text"]=request_description
         await self._db.write_cache(
-            [CacheItem(key=key, type=CacheItemType.TABLE, content=description, path=self._path) for (description,key) in table_request_list])
+            [CacheItem(key=key, type=CacheItemType.TABLE, content=description, file_content_hash=self._content_hash) for (description,key) in table_request_list])
+        image_request_list = await asyncio.gather(*[
+            self._process_image_description(key, item["text"], item["before_text"], item["img"]["base64_uri"], item["after_text"],
+                                            " ".join(item["sections"] or []), semaphore) for key, item in
+            image_keys_dict.items()])
+        image_request_list_filter=[(item[0],item[1]) for item in image_request_list if item[2]]
+        for (request_description, request_key,is_formative) in image_request_list:
+            if not is_formative:
+                self._elements.remove(image_keys_dict[request_key])
+        for (request_description, request_key) in image_request_list_filter:
+            image_keys_dict[request_key]["text"] = request_description
+        await self._db.write_cache(
+            [CacheItem(key=key, type=CacheItemType.IMAGE, content=description, file_content_hash=self._content_hash) for (description, key)
+             in image_request_list_filter])
+        file_hash_item.status=BookItemStatus.DONE
+        file_hash_item.version=VERSION
+        await self._db.update_book_item(file_hash_item)
     def _process_chunks(self):
         chunks: list[Element] = []
         for index, obj in enumerate(self._elements):

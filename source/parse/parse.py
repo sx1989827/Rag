@@ -19,7 +19,7 @@ class Parse:
         return FileType.UNKNOWN
     async def process(self):
         type=self._check_file_type()
-        data:list[Element]=[]
+        data: list[Element]=[]
         if type == FileType.PDF:
             print("start parsing PDF")
             obj=PdfParse(self._path)

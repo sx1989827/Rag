@@ -3,5 +3,5 @@
   <component name="NodePackageJsonFileManager">
     <packageJsonPaths />
   </component>
-  <component name="ProjectRootManager" version="2" project-jdk-name="~/PycharmProjects/Rag/.venv" project-jdk-type="Python SDK" />
+  <component name="ProjectRootManager" version="2" project-jdk-name="~/PycharmProjects/Rag/venv" project-jdk-type="Python SDK" />
 </project>

@@ -15,7 +15,7 @@ def _get_sparse_model() -> BGEM3FlagModel:
         use_fp16=device != "cpu",
         passage_max_length=2048,
         query_max_length=512,
-        batch_size=8,
+        batch_size=16,
     )
 
 

@@ -2,8 +2,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypedDict
 
+from PIL import Image
 from typing_extensions import NotRequired
-
+class ElementImage(TypedDict):
+    hash:str
+    base64_uri:str
 class ElementType(StrEnum):
     TABLE="table"
     TEXT="text"
@@ -23,7 +26,7 @@ class Element(TypedDict):
     bbox: Bbox
     before_text: str
     after_text: str
-
+    img:NotRequired[ElementImage]
 
 
 @dataclass
@@ -42,13 +45,15 @@ class DatabaseItem:
     embedding:str
     page:int
     bbox:DatabaseItemBbox
-    path:str
     index:int
     sparse: str | None
     embed_text:str
+    chunk_hash:str
+    path:str
 
 class FileType(StrEnum):
     PDF="pdf"
+
     UNKNOWN="unknown"
 
 @dataclass
@@ -60,10 +65,11 @@ class QueryItem:
     embedding:str
     index:int
     type:ElementType
-    path:str
     page:int
+    path: str
     embed_text:str=""
     dist:float|None=None
+
 
 class CacheItemType(StrEnum):
     TITLE="title"
@@ -75,4 +81,17 @@ class CacheItem:
     key:str
     type:CacheItemType
     content:str
+    file_content_hash:str
+
+class BookItemStatus(StrEnum):
+    PROCESSING = "processing"
+    DONE = "done"
+
+@dataclass
+class BookItem:
+    version:int
+    file_hash:str
+    content_hash:str
     path:str
+    status:BookItemStatus
+    id:str|None=None

@@ -3,6 +3,7 @@ from functools import cache
 
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMessageParam, \
     ChatCompletionUserMessageParam
+from openai.types.shared_params.response_format_json_schema import JSONSchema, ResponseFormatJSONSchema
 
 from source.config import BASE_URL,API_KEY,MODEL
 from ollama import AsyncClient
@@ -131,10 +132,14 @@ class Orchestrate:
         print("start calling llm")
         with open("raw.md","w",encoding="utf-8") as f:
             json.dump(messages,f,ensure_ascii=False,indent=4)
-        resp = await self._client.chat.completions.create(model=MODEL, messages=messages, stream=False, temperature=0, extra_body={
-            "json_schema": schema,
-            "chat_template_kwargs": {"enable_thinking": False}
-        })
+        resp = await self._client.chat.completions.create(model=MODEL, messages=messages, stream=False, temperature=0, response_format=ResponseFormatJSONSchema(
+                type="json_schema",
+                json_schema=JSONSchema(
+                    name="rag",
+                    strict=True,
+                    schema=schema,
+                ),
+            ),extra_body={"enable_thinking": False})
         result = resp.choices[0].message.content
         print("start parsing output")
         try:

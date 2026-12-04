@@ -4,7 +4,7 @@ from psycopg import Connection, Cursor, connection_async, AsyncConnection, Async
 from psycopg.rows import dict_row, DictRow
 from psycopg.types.json import Json
 
-from source.types import DatabaseItem, DatabaseItemBbox, QueryItem, CacheItem
+from source.types import DatabaseItem, DatabaseItemBbox, QueryItem, CacheItem, BookItem
 from dataclasses import dataclass, asdict
 from enum import Enum
 
@@ -27,20 +27,27 @@ class Database:
         for item in data:
             bbox:DatabaseItemBbox|None = getattr(item, "bbox", None)
             bbox_value = Json(asdict(bbox)) if bbox is not None else None
-            arr.append((item.ref, item.type, Json(item.sections or []), item.content, (item.payload if item.payload else ""), item.embedding, item.page,bbox_value, item.path, item.index,item.sparse,item.embed_text))
+            arr.append((item.ref, item.type, Json(item.sections or []), item.content, (item.payload if item.payload else ""), item.embedding, item.page,bbox_value, item.path, item.index,item.sparse,item.embed_text,item.chunk_hash))
         batch = 200
         async with Database._conn.transaction(), Database._conn.cursor() as cur:
             await Database._conn.execute("delete from book_chunks where path = any(%s)", (paths,))
             for start in range(0, len(arr), batch):
-                await cur.executemany("insert into book_chunks (ref,type,sections,content,payload,embedding,page,bbox,path,index,sparse,embed_text) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", arr[start:start + batch])
+                await cur.executemany("insert into book_chunks (ref,type,sections,content,payload,embedding,page,bbox,path,index,sparse,embed_text,chunk_hash) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", arr[start:start + batch])
                 print(f"{min(start + batch, len(arr))}/{len(arr)}")
     async def query(self,question_emb_str: str, top_k: int)->list[QueryItem]:
         cur = await Database._conn.execute(
-            "select id,sections,payload,content,embedding,embedding <=> %s as dist,index,type,path,page,embed_text from book_chunks order by dist limit %s",
+            "select id,sections,payload,content,embedding,embedding <=> %s as dist,index,type,page,embed_text,path from book_chunks order by dist limit %s",
             (question_emb_str, top_k))
         all_data = await cur.fetchall()
         await cur.close()
         return [QueryItem(**item) for item in all_data]
+    async def query_all_chunks(self,paths:list[str])->list[DatabaseItem]:
+        cur = await Database._conn.execute(
+            "select ref,type,sections,content,payload,embedding,page,bbox,path,index,sparse,embed_text,chunk_hash from book_chunks where path = any(%s)",
+            (paths,))
+        all_data = await cur.fetchall()
+        await cur.close()
+        return [DatabaseItem(**item) for item in all_data]
 
     async def expand(self,data: list[QueryItem])->list[QueryItem]:
         if not data:
@@ -83,19 +90,19 @@ class Database:
             return
         arr :list[Tuple[str,str,str,str]]= []
         for item in data:
-            arr.append((item.key, item.type, item.content,item.path))
+            arr.append((item.key, item.type, item.content,item.file_content_hash))
         batch = 200
         async with Database._conn.cursor() as cur:
             for start in range(0, len(arr), batch):
                 await cur.executemany(
-                    "insert into book_cache (key,type,content,path) values (%s,%s,%s,%s) on conflict (key) do nothing",
+                    "insert into book_cache (key,type,content,file_content_hash) values (%s,%s,%s,%s) on conflict (key) do nothing",
                     arr[start:start + batch])
                 print(f"write cache:{min(start + batch, len(arr))}/{len(arr)}")
     async def query_cache(self,keys:list[str])->list[CacheItem]:
         if not keys:
             return []
         cur = await Database._conn.execute(
-            "select key,type,content,path from book_cache where key = any(%s)", (keys,))
+            "select key,type,content,file_content_hash from book_cache where key = any(%s)", (keys,))
         all_data = await cur.fetchall()
         await cur.close()
         return [CacheItem(**item) for item in all_data]
@@ -109,3 +116,55 @@ class Database:
         all_data = await cur.fetchall()
         await cur.close()
         return [QueryItem(**item) for item in all_data]
+
+    async def write_book_item(self,item: BookItem)->BookItem|None:
+        if not item or not Database._conn:
+            return None
+        async with Database._conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute("insert into book_item (version,file_hash,content_hash,path,status) values (%s,%s,%s,%s,%s) on conflict do nothing RETURNING *",
+                              (item.version, item.file_hash, item.content_hash, item.path, item.status))
+            new_item=await cur.fetchone()
+            print(f"write item:{item.path}")
+            if new_item:
+                return BookItem(**new_item)
+            else:
+                return None
+
+    async def query_book_item(self,file_hash:str|None=None,content_hash:str|None=None)->BookItem|None:
+        if not Database._conn:
+            return None
+        if file_hash:
+            cur = await Database._conn.execute(
+                "select id,version,file_hash,content_hash,path,status from book_item where file_hash = %s ",
+                (file_hash, ))
+            data = await cur.fetchone()
+            await cur.close()
+            if data is not None:
+                return BookItem(**data)
+        elif content_hash:
+            cur = await Database._conn.execute(
+                "select id,version,file_hash,content_hash,path,status from book_item where content_hash = %s",
+                (content_hash,))
+            data = await cur.fetchone()
+            await cur.close()
+            if data is not None:
+                return BookItem(**data)
+        return None
+
+    async def update_book_item(self,item: BookItem)->None:
+        if not item or not Database._conn:
+            return
+        async with Database._conn.cursor() as cur:
+            await cur.execute("update book_item set version=%s,file_hash=%s,content_hash=%s,path=%s,status=%s where id = %s",
+                              (item.version, item.file_hash, item.content_hash, item.path, item.status,item.id))
+            print(f"update item:{item.path}")
+
+    async def update_path(self,new_path:str,old_path:str,file_hash:str|None=None)->None:
+        if not new_path or not old_path or not Database._conn:
+            return
+        async with Database._conn.transaction(), Database._conn.cursor(row_factory=dict_row) as cur:
+            if file_hash:
+                await cur.execute("update book_item set file_hash=%s,path=%s where path = %s",(file_hash,new_path,old_path))
+            else:
+                await cur.execute("update book_item set path=%s where path = %s",(new_path,old_path))
+            await cur.execute("update book_chunks set path=%s where path = %s",(new_path,old_path))

@@ -1,3 +1,4 @@
+from pymupdf import pymupdf
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -6,8 +7,10 @@ import hashlib
 import json
 import re
 import unicodedata
-
+from PIL import Image
 from source.types import Element
+import base64
+import io
 
 _SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 def merge_table(base: str | None, extra: str | None) -> str:
@@ -126,7 +129,7 @@ def cache_key(type: str, content:str, title:str) -> str:
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-def file_hash(path: str) -> str:
+def generate_file_hash(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
@@ -135,3 +138,37 @@ def generate_embed_text(item:Element):
         return (item.get("text") or "") + "\n\n" + (item.get("payload") or "")
     else:
         return item.get("text") or ""
+
+def to_rgb_on_white(img: Image.Image) -> Image.Image:
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return img.convert("RGB")
+
+
+def image_hash(rgb: Image.Image) -> str:
+    h = hashlib.sha256()
+    h.update(f"{rgb.mode}:{rgb.width}x{rgb.height}:".encode())
+    h.update(rgb.tobytes())
+    return h.hexdigest()
+
+def to_data_url(rgb: Image.Image, max_side: int = 1600) -> str:
+    img = rgb.copy()
+    img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+def generate_content_hash(path: str, dpi: int = 50) -> str:
+    h = hashlib.sha256()
+    h.update(f"pymupdf={pymupdf.VersionBind};mupdf={pymupdf.version[1]};dpi={dpi};".encode())
+    with pymupdf.open(path) as doc:
+        h.update(f"pages={doc.page_count};".encode())
+        for page in doc:
+            pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+            h.update(f"{pix.width}x{pix.height};".encode())
+            h.update(pix.samples)
+    return h.hexdigest()

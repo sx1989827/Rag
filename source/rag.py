@@ -3,9 +3,10 @@ from collections.abc import Sequence
 
 import ollama
 
+from source.config import OFFLINE
 from source.orchestrate import Orchestrate
 from source.sparse import encode_corpus_sparse
-from source.util import is_toc_or_noise, generate_embed_text
+from source.util import is_toc_or_noise, generate_embed_text, cache_key
 import json
 
 from source.parse.parse import Parse
@@ -18,6 +19,8 @@ class Rag:
         print("start parsing file:",filename)
         obj_parse=Parse(filename)
         data=await obj_parse.process()
+        if not data:
+            return
         print("start preparing database")
         obj_db=Database()
         await obj_db.connect()
@@ -28,32 +31,36 @@ class Rag:
             if not text or is_toc_or_noise(text):
                 continue
             filter_list.append(item)
-        index=0
         client=ollama.AsyncClient()
-        vector_list=[]
-        input_list: list[str] = []
-        for start in range(0,len(filter_list),32):
-            batch=filter_list[start:start+32]
-            for filter_item in batch:
-                input_list.append(generate_embed_text(filter_item))
-            vector_list += (await client.embed(model="bge-m3", input=[generate_embed_text(item) for item in batch])).embeddings
-        sparse_list = await asyncio.to_thread(encode_corpus_sparse, input_list)
-        for item, vector,sparse in zip(filter_list,vector_list,sparse_list,strict=True):
-            index = index + 1
-            vector_str = json.dumps(vector)
+        rows = [(item, (t := generate_embed_text(item)), cache_key("chunk", t, str(OFFLINE))) for item in filter_list]
+        cached = await obj_db.query_all_chunks([filename])
+        cache = {c.chunk_hash: (c.embedding, c.sparse) for c in cached}
+        misses = [(i, t) for i, (_, t, h) in enumerate(rows) if h not in cache]
+        new_vecs: dict[int, tuple[str, str]] = {}
+        if misses:
+            texts = [t for _, t in misses]
+            dense = []
+            for s in range(0, len(texts), 32):
+                dense += (await client.embed(model="bge-m3", input=texts[s:s + 32])).embeddings
+            sparse = await asyncio.to_thread(encode_corpus_sparse, texts)
+            for (i, _), d, sp in zip(misses, dense, sparse, strict=True):
+                new_vecs[i] = (json.dumps(d), sp)
+        for i,(item, embed_text,chunk_hash) in enumerate(rows):
+            embedding, sparse = new_vecs[i] if i in new_vecs else cache[chunk_hash]
             db_data.append(DatabaseItem(
                 ref=item["ref"],
                 type=item["type"],
                 sections=item["sections"],
                 content=item["text"],
                 payload=item.get("payload", ""),
-                embedding=vector_str,
+                embedding=embedding,
                 page=item["page"],
                 bbox=DatabaseItemBbox(**item["bbox"]),
                 path=filename,
-                index=index,
+                index=i+1,
                 sparse=sparse,
-                embed_text=generate_embed_text(item)
+                embed_text=embed_text,
+                chunk_hash=chunk_hash
             ))
         await obj_db.write(db_data)
         print("end writing database")

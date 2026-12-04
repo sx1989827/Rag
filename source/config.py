@@ -1,6 +1,8 @@
 import os
 from dotenv import load_dotenv
 load_dotenv()
+VERSION=2
+OFFLINE=1
 DB_URI="localhost"
 DB_NAME="sunxin"
 DB_USER="sunxin"
@@ -54,7 +56,7 @@ Rules for the "answer" field:
 - For factual questions whose answer is absent from the references, set "answer" to exactly: "Not mentioned in the references." and all arrays to [].
 - Questions asking for opinions, predictions, analysis, or inferences are allowed; do NOT answer "Not mentioned in the references." just because the references do not state the answer directly.
   - First give the relevant facts from the references, with citations.
-  - Then give your reasoning under a separate heading (e.g. "## 推测" or "## 分析", in the question's language), and say clearly that it is an inference.
+  - Then give your reasoning under a separate heading, and say clearly that it is an inference.
   - Every inference must rest on facts in the references. Never attach [REF_n] citations to inferences; cite only the facts they rest on.
 - When describing people, ideas, or works, describe them with evidence from the references. Do not add judgmental labels that the references do not support, and cover both strengths and weaknesses when the references show both.
 - Never invent an ID. Every [IMG_n]/[TABLE_n]/[CODE_n] must appear verbatim in the supplied references; every [REF_n] must match the id attribute of a <ref> tag.
@@ -159,4 +161,45 @@ TABLE_DESC_SCHEMA = {
         "description": {"type": "string"}
     },
     "required": ["is_data_table", "description"],
+}
+
+IMAGE_DESC_SYSTEM_PROMPT = """
+You describe images from a book so they can be found by search and explained by an assistant.
+Return a single JSON object and nothing else:
+{{
+  "is_informative": boolean,
+  "image_type": "chart" | "diagram" | "flowchart" | "screenshot" | "code" | "photo" | "illustration" | "formula" | "other",
+  "description": string,
+  "visible_text": string
+}}
+
+Rules:
+- is_informative = false if the image is decorative or carries no content of its own (logo, ornament, background, blank, author photo, purely illustrative stock image). In that case leave description and visible_text empty.
+- description: 2–5 sentences in {language}. Say what the image shows and what it is for, using the book context to name things correctly. 
+  - chart: what is measured, axes/units, and the main trend; copy any values exactly as printed.
+  - diagram / flowchart: the components and how they connect or the order of steps.
+  - screenshot: which UI or tool it is and what state or result it shows.
+- visible_text: copy the text, labels, identifiers and code that are legible in the image, exactly as written (keep original language and case). Leave empty if none. Do not guess unreadable text.
+- Use the context only to understand the image. Do not repeat or summarise the context itself, and do not state anything the image does not show.
+"""
+
+IMAGE_DESC_USER_PROMPT="""
+Caption: {caption}
+Text before the image: {before}
+Text after the image: {after}
+"""
+
+IMAGE_TYPES = ["chart", "diagram", "flowchart", "screenshot", "code",
+               "photo", "illustration", "formula", "other"]
+
+IMAGE_DESC_SCHEMA:dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "is_informative": {"type": "boolean"},
+        "image_type": {"type": "string", "enum": IMAGE_TYPES},
+        "description": {"type": "string"},
+        "visible_text": {"type": "string"},
+    },
+    "required": ["is_informative", "image_type","description", "visible_text"],
+    "additionalProperties": False,
 }

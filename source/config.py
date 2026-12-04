@@ -1,7 +1,7 @@
 import os
 from dotenv import load_dotenv
 load_dotenv()
-VERSION=2
+VERSION=8
 OFFLINE=1
 DB_URI="localhost"
 DB_NAME="sunxin"

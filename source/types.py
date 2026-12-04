@@ -4,6 +4,15 @@ from typing import TypedDict
 
 from PIL import Image
 from typing_extensions import NotRequired
+
+class TitleWrap(TypedDict):
+    file_title: str
+    meta_title: str
+    pages: list[str]
+class TocItem(TypedDict):
+    page: int
+    title: str
+    sections: list[str]
 class ElementImage(TypedDict):
     hash:str
     base64_uri:str

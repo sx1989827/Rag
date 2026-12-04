@@ -5,6 +5,7 @@ import ollama
 
 from source.config import OFFLINE
 from source.orchestrate import Orchestrate
+from source.parse.parse_factory import ParseFactory
 from source.sparse import encode_corpus_sparse
 from source.util import is_toc_or_noise, generate_embed_text, cache_key
 import json
@@ -17,8 +18,7 @@ class Rag:
         pass
     async def prepare(self,filename:str):
         print("start parsing file:",filename)
-        obj_parse=Parse(filename)
-        data=await obj_parse.process()
+        data=await ParseFactory.process(filename)
         if not data:
             return
         print("start preparing database")

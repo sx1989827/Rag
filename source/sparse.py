@@ -8,7 +8,7 @@ SPARSE_DIM = 250002
 
 @cache
 def _get_sparse_model() -> BGEM3FlagModel:
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cpu"
     return BGEM3FlagModel(
         "BAAI/bge-m3",
         devices=device,
@@ -20,7 +20,6 @@ def _get_sparse_model() -> BGEM3FlagModel:
 
 
 def to_sparsevec(weights: dict[str, float]) -> str:
-    # sparsevec 文本格式的索引从 1 开始，所以 token id 要 +1
     items = sorted((int(k) + 1, float(v)) for k, v in weights.items())
     return "{" + ",".join(f"{i}:{v}" for i, v in items) + f"}}/{SPARSE_DIM}"
 

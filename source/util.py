@@ -11,8 +11,21 @@ from PIL import Image
 from source.types import Element
 import base64
 import io
-
+_RADICALS = "⻅见⻆角⻈讠⻉贝⻋车⻌辶⻐钅⻓长⻔门⻙韦⻚页⻛风⻜飞⻠饣⻢马⻥鱼⻦鸟⻧卤⻨麦⻩黄⻪黾⻬齐⻮齿⻰龙⻳龟⺰纟⻝食⻘青⻣骨⻤鬼⺟母⺠民⺓幺"
+_TABLE = {ord(_RADICALS[i]): _RADICALS[i + 1] for i in range(0, len(_RADICALS), 2)}
+_TABLE.update({cp: unicodedata.normalize("NFKC", chr(cp)) for cp in range(0x2F00, 0x2FE0)})
+_TABLE.update({cp: unicodedata.normalize("NFKC", chr(cp)) for cp in range(0xFB00, 0xFB07)})
+_TABLE.update({ord(c): "-" for c in "—–‐−"})
+_TABLE.update({ord(c): '"' for c in "“”"})
+_TABLE.update({ord(c): "'" for c in "‘’"})
 _SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+def normalize_text(s: str) -> str:
+    if not s:
+        return s
+    return "".join(ch for ch in s.translate(_TABLE) if unicodedata.category(ch) != "Cf")
+
+
 def merge_table(base: str | None, extra: str | None) -> str:
     base = (base or "").strip()
     extra = (extra or "").strip()

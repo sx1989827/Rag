@@ -2,7 +2,7 @@ import os
 from dotenv import load_dotenv
 load_dotenv()
 VERSION=4
-OFFLINE=0
+OFFLINE=1
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sunxin@localhost/sunxin")
 API_KEY=os.getenv("AGENT_API_KEY")
 BASE_URL=os.getenv("AGENT_BASE_URL")

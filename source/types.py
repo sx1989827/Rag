@@ -62,6 +62,7 @@ class DatabaseItem:
 
 class FileType(StrEnum):
     PDF="pdf"
+    TEXT="text"
 
     UNKNOWN="unknown"
 

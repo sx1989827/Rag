@@ -1,20 +1,27 @@
+from pathlib import Path
+
 from source.parse.pdf_parse import PdfParse
+from source.parse.text_parse import TextParse
 from source.types import FileType, Element
 
 
 class ParseFactory:
     @staticmethod
-    def _check_file_type(path:str):
-        if path.endswith(".pdf"):
+    def _check_file_type(path:str) -> FileType:
+        suffix = Path(path).suffix.lower()
+        if suffix == ".pdf":
             return FileType.PDF
+        if suffix == ".txt":
+            return FileType.TEXT
         return FileType.UNKNOWN
 
     @staticmethod
-    async def process(path:str):
-        type=ParseFactory._check_file_type(path)
-        data: list[Element]=[]
-        if type == FileType.PDF:
+    async def process(path:str) -> list[Element]:
+        file_type = ParseFactory._check_file_type(path)
+        if file_type == FileType.PDF:
             print("start parsing PDF")
-            obj=PdfParse(path)
-            data=await obj.process()
-        return data
+            return await PdfParse(path).process()
+        if file_type == FileType.TEXT:
+            print("start parsing text")
+            return await TextParse(path).process()
+        return []

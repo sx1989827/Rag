@@ -97,7 +97,8 @@ class Database:
                        b.type,
                        b.path,
                        b.page,
-                       b.id
+                       b.id,
+                       b.embed_text
                 FROM book_chunks AS b
                          JOIN wanted AS w
                               ON b.path = w.path

@@ -1,26 +1,28 @@
 import asyncio
-from functools import cache
+from collections import deque
+from dataclasses import replace
 
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMessageParam, \
     ChatCompletionUserMessageParam
 from openai.types.shared_params.response_format_json_schema import JSONSchema, ResponseFormatJSONSchema
 
-from source.config import BASE_URL,API_KEY,MODEL
+from source.config import BASE_URL, API_KEY, MODEL, MODEL_VLM, ROUTER_SYSTEM_PROMPT, ROUTER_USER_PROMPT, \
+    SCHEMA, RouterSchema
 from openai import AsyncOpenAI
 import json
 from urllib.parse import quote
 from source.database import Database
-from source.sparse import encode_query
 from source.switch import embed_query, generate_rerank
-from source.types import DatabaseItem, QueryItem
+from source.types import QueryItem
 from source.util import replace_first_remove_rest
 from source.config import USER_PROMPT
 from source.config import SYSTEM_PROMPT
 import re
-from typing import Any
+from typing import Any, TypedDict
 import numpy as np
-import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+class HistoryMessageItem(TypedDict):
+    question: str
+    answer: str
 
 class Orchestrate:
     def __init__(self):
@@ -28,8 +30,11 @@ class Orchestrate:
         self._images: dict[str, str] = {}
         self._tables: dict[str, str] = {}
         self._references: dict[str, dict[str, Any]] = {}
+        self._last_chunks:list[QueryItem]=[]
+        self._history_message_deque:deque[HistoryMessageItem]=deque(maxlen=3)
         self._client = AsyncOpenAI(api_key=API_KEY,base_url=BASE_URL)
         self._db = Database()
+        self._route_info:RouterSchema|None=None
     def _replace_code(self,match: re.Match[str]):
         key = f"CODE_{len(self._codes) + 1}"
         self._codes[key] = match.group(1).strip()
@@ -48,6 +53,7 @@ class Orchestrate:
         return list(merged.values())
     async def _output(self,data: list[QueryItem], question: str):
         if not data:
+            self._last_chunks=[]
             return "Not mentioned in the references."
         context = ""
         for item in data:
@@ -57,7 +63,8 @@ class Orchestrate:
                 "path": item.path,
                 "page": item.page,
                 "section": " -> ".join(item.sections if item.sections else []),
-                "type": item.type
+                "type": item.type,
+                "item":replace(item)
             }
             if item.type == "image":
                 key = f"IMG_{id}"
@@ -81,23 +88,11 @@ class Orchestrate:
                     flags=re.DOTALL
                 )
                 context += f"<ref id='{ref_id}'>\n\n{new_text}\n\n</ref>\n\n"
-
-        schema = {
-            "type": "object",
-            "properties": {
-                "used_images": {"type": "array", "items": {"type": "string"}},
-                "used_tables": {"type": "array", "items": {"type": "string"}},
-                "used_references": {
-                    "type": "array",
-                    "items": {"type": "string"}
-                },
-                "used_codes": {"type": "array", "items": {"type": "string"}},
-                "answer": {"type": "string"}
-            },
-            "required": ["answer", "used_images", "used_tables", "used_references", "used_codes"]
-        }
         if not MODEL:
             return ""
+        history_message="(none)"
+        if len(self._history_message_deque)>0 and self._route_info and self._route_info.is_follow_up:
+            history_message = "\n\n".join([f"question:{item['question']}\nanswer:{item['answer']}" for item in list(self._history_message_deque)])
         messages: list[ChatCompletionMessageParam] = [
             ChatCompletionSystemMessageParam(
                 role="system",
@@ -105,7 +100,7 @@ class Orchestrate:
             ),
             ChatCompletionUserMessageParam(
                 role="user",
-                content=USER_PROMPT.format(context=context, question=question),
+                content=USER_PROMPT.format(context=context, question=question,history=history_message),
             ),
         ]
         print("start calling llm")
@@ -116,7 +111,7 @@ class Orchestrate:
                 json_schema=JSONSchema(
                     name="rag",
                     strict=True,
-                    schema=schema,
+                    schema=SCHEMA,
                 ),
             ),extra_body={"enable_thinking": False})
         result = resp.choices[0].message.content
@@ -126,6 +121,14 @@ class Orchestrate:
         except json.JSONDecodeError:
             parsed: Any = {"answer": result, "used_images": [], "used_tables": []}
         answer:str = parsed.get("answer", "")
+        text = re.sub(r"\[REF_\d+\]", "", answer)
+        text = re.sub(r"\[IMG_\d+\]", "(image)", text)
+        text = re.sub(r"\[TABLE_\d+\]", "(table)", text)
+        text = re.sub(r"\[CODE_\d+\]", "(code example)", text)
+        self._history_message_deque.append({
+            "question": question,
+            "answer": text,
+        })
         answer_list = answer.split("\n")
         for index,line in enumerate(answer_list):
             if re.search(r"\[REF_\d+\]",line):
@@ -176,6 +179,7 @@ class Orchestrate:
                                                    f"\n\n{ref['payload']}\n\n[{reference_id}]\n\n")
         answer += "\n\n<details>\n<summary>References:</summary>\n\n"
         used_references.sort(key=lambda r: int(r.split("_")[1]))
+        self._last_chunks = [self._references[r]["item"] for r in used_references if r in self._references]
         for reference_id in used_references:
             ref = self._references.get(reference_id)
             if not ref:
@@ -191,7 +195,7 @@ class Orchestrate:
             arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]
         return arr[:size]
 
-    def _mmr(self,data: list[tuple[QueryItem, float]], size: int):
+    def _mmr(self,data: list[tuple[QueryItem, float]], size: int,fusion:float):
         if not data:
             return []
         s = np.array([c[1] for c in data], dtype=float)
@@ -204,7 +208,7 @@ class Orchestrate:
             best_i, best = None, -np.inf
             for i in remained:
                 redundancy = max((float(embs[i] @ embs[j]) for j in selected), default=0.0)
-                mmr = 0.85 * min_max[i] - (1 - 0.85) * redundancy
+                mmr = fusion * min_max[i] - (1 - fusion) * redundancy
                 if mmr > best:
                     best_i, best = i, mmr
             if best_i is not None:
@@ -214,19 +218,91 @@ class Orchestrate:
 
     async def _expand(self,data: list[QueryItem]):
         return await self._db.expand(data)
+    async def _request_query_routing(self,question: str)->RouterSchema|None:
+        history_message = "(none)"
+        lang = "Chinese" if re.search(r"[\u4e00-\u9fff]", question) else "English"
+        if len(self._history_message_deque) > 0:
+            history_message = "\n\n".join(
+                [f"question:{item['question']}\nanswer:{item['answer']}" for item in list(self._history_message_deque)])
+        messages: list[ChatCompletionMessageParam] = [
+            ChatCompletionSystemMessageParam(
+                role="system",
+                content=ROUTER_SYSTEM_PROMPT,
+            ),
+            ChatCompletionUserMessageParam(
+                role="user",
+                content=ROUTER_USER_PROMPT.format(question=question, history=history_message,lang=lang),
+            ),
+        ]
+        resp = await self._client.chat.completions.parse(model=MODEL_VLM, messages=messages, temperature=0,
+                                                          response_format=RouterSchema, extra_body={"enable_thinking": False})
+        result = resp.choices[0].message.parsed
+        return result
     async def process(self,question: str):
         self._codes = {}
         self._images = {}
         self._tables = {}
         self._references = {}
-        print("start doing semantic search")
-        data = await self._query(question, 30)
-        print("start doing rerank")
-        reranked_data = await self._rerank(data, question, 20)
-        print("start doing mmr")
-        result = self._mmr(reranked_data, 10)
-        print("start doing expand")
-        expand_data =await self._expand(result)
-        print("start feeding results into llm")
-        text = await self._output(expand_data, question)
-        return text
+        print("start query routing")
+        self._route_info,data = await asyncio.gather(self._request_query_routing(question),self._query(question, 30))
+        if not self._route_info:
+            self._last_chunks = []
+            return ""
+        print("query routing:", self._route_info)
+        if self._route_info.type=="chitchat":
+            self._last_chunks = []
+            return self._route_info.direct_reply
+        else:
+            if not self._route_info.is_follow_up:
+                self._last_chunks = []
+            if len(self._route_info.sub_queries) > 1:
+                async def _process(sub_question:str):
+                    sub_data = await self._query(sub_question, 15)
+                    if self._route_info and self._route_info.is_follow_up and self._last_chunks:
+                        sub_data_ids = [item.id for item in sub_data]
+                        for item in self._last_chunks:
+                            if not item.id in sub_data_ids:
+                                sub_data.append(item)
+                    sub_reranked_data = await self._rerank(sub_data, sub_question, 10)
+                    sub_result = self._mmr(sub_reranked_data, 5, 0.85)
+                    return sub_result
+                results=await asyncio.gather(*([_process(question) for question in self._route_info.sub_queries] or [_process(question)]))
+                print("start doing mmr")
+                merged: dict[int, QueryItem] = {}
+                for items in results:
+                    for item in items:
+                        merged.setdefault(item.id, item)
+                mmr_data=list(merged.values())
+                print("start doing expand")
+                expand_data = await self._expand(mmr_data)
+                print("start feeding results into llm")
+                text = await self._output(expand_data, question)
+                return text
+            else:
+                real_question=question
+                if len(self._history_message_deque)>0 and self._route_info.is_follow_up and self._route_info.sub_queries:
+                    real_question=self._route_info.sub_queries[0]
+                    data=await self._query(real_question, 30)
+                top_rerank=20 if self._route_info.type=="lookup" else 30
+                top_mmr=10 if self._route_info.type=="lookup" else 20
+                fusion=0.85 if self._route_info.type=="lookup" else 0.6
+                is_expand=True if self._route_info.type=="lookup" else False
+                print("start doing rerank")
+                if self._route_info.is_follow_up and self._last_chunks:
+                    data_ids=[item.id for item in data]
+                    for item in self._last_chunks:
+                        if not item.id in data_ids:
+                            data.append(item)
+                else:
+                    self._last_chunks=[]
+                reranked_data = await self._rerank(data, real_question, top_rerank)
+                print("start doing mmr")
+                result = self._mmr(reranked_data, top_mmr,fusion)
+                if is_expand:
+                    print("start doing expand")
+                    expand_data = await self._expand(result)
+                else:
+                    expand_data=result
+                print("start feeding results into llm")
+                text = await self._output(expand_data, question)
+                return text

@@ -1,8 +1,12 @@
 import os
+from typing import Literal
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict
+
 load_dotenv()
 VERSION=4
-OFFLINE=1
+OFFLINE=0
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sunxin@localhost/sunxin")
 API_KEY=os.getenv("AGENT_API_KEY")
 BASE_URL=os.getenv("AGENT_BASE_URL")
@@ -72,11 +76,20 @@ References format:
 - Inside a reference, an image appears as "Image Id:[IMG_n]" followed by its description.
 - A table appears as "Table Id:[TABLE_n]", then its caption and description, then "Table Content" with the rows. The content line says whether all rows or only some rows are shown.
 - Code appears as [CODE_n] on its own line.
+
+Conversation history:
+- <history> is given only to help you understand what the user is asking. It is NOT a source of facts.
+- Every fact in your answer must come from <references>. Never cite or rely on a previous answer as evidence.
+- If the user asks about something said in a previous answer, explain it using <references>; if the references do not support it, say so.
 """
 USER_PROMPT = """
         <references>
         {context}
         </references>
+        
+        <history>
+        {history}
+        </history>
 
         Question: {question}
 
@@ -84,6 +97,20 @@ USER_PROMPT = """
         Do not use outside knowledge.
         Respond with the JSON object as specified.
         """
+SCHEMA = {
+            "type": "object",
+            "properties": {
+                "used_images": {"type": "array", "items": {"type": "string"}},
+                "used_tables": {"type": "array", "items": {"type": "string"}},
+                "used_references": {
+                    "type": "array",
+                    "items": {"type": "string"}
+                },
+                "used_codes": {"type": "array", "items": {"type": "string"}},
+                "answer": {"type": "string"}
+            },
+            "required": ["answer", "used_images", "used_tables", "used_references", "used_codes"]
+        }
 TITLE_SYSTEM_PROMPT = """
 You extract bibliographic information about a document. You MUST respond with a single JSON object and nothing else.
 
@@ -202,3 +229,54 @@ IMAGE_DESC_SCHEMA:dict[str, object] = {
     "required": ["is_informative", "image_type","description", "visible_text"],
     "additionalProperties": False,
 }
+
+ROUTER_SYSTEM_PROMPT = """
+You are the query router of a retrieval-augmented assistant that answers questions about a collection of books. You MUST respond with a single JSON object and nothing else. You do NOT answer questions about the books yourself.
+
+You will receive:
+- <history>: recent conversation turns, oldest first, or "(none)".
+- <question>: the user's latest message.
+
+Fill the fields in this order:
+
+1. "is_follow_up": true ONLY if the question cannot be understood without <history>, for example it uses pronouns or references such as "they", "it", "he", "that one", "the second point", "what about...", "continue", "why". If <history> is "(none)", always false. A question that is understandable on its own is NOT a follow-up, even if it is on the same topic as earlier turns.
+
+2. "sub_queries": split the question (the rewritten one, if any) into standalone sub-questions, one per distinct topic the user asks about.
+   - If it asks about only one topic, return a list with exactly one item.
+   - Keep closely related items that are usually discussed together in ONE sub-question; split only different topics.
+   - Each sub-question must be understandable on its own, write it in the language given in <language>; never translate. At most 4.
+   - If the message contains no question about book content (pure greeting, thanks, or a question about the assistant), return [].
+   Examples:
+   - "What is a closure, and how does garbage collection work?" -> ["What is a closure", "How does garbage collection work"]
+
+3. "type": exactly one of
+   - "chitchat": greetings, thanks, small talk, or questions about the assistant itself. ONLY if "sub_queries" is []. A follow-up question is never "chitchat".
+   - "summary": a request to summarize or give an overview of a chapter, a volume, a section or a whole book, or to trace how something develops across a large part of a book.
+   - "lookup": everything else about book content: a fact, concept, explanation, comparison, plot detail, code example, figure or table.
+   If unsure, choose "lookup".
+
+4. "direct_reply":
+   - If "type" is "chitchat": a brief, friendly reply,write it in the language given in <language>; never translate. Never state anything about the content of a book.
+   - Otherwise: "".
+"""
+
+ROUTER_USER_PROMPT = """
+<history>
+{history}
+</history>
+
+<question>
+{question}
+</question>
+<language>
+{lang}
+</language>
+Respond with the JSON object as specified.
+"""
+
+class RouterSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_follow_up: bool
+    sub_queries: list[str]
+    type: Literal["chitchat", "lookup", "summary"]
+    direct_reply: str

@@ -1,60 +1,62 @@
-根据提供的参考资料，`requestMediaKeySystemAccess()` 是 `navigator` 对象的一个方法。它的作用是**返回一个期约（Promise），该期约解决为 `MediaKeySystemAccess` 对象**。
+## 闭包与匿名函数的区别
 
-| 属性/方法               | 说 明                                                   |
-|:--------------------|:------------------------------------------------------|
-| activeVrDisplays    | 返回数组，包含ispresenting属性为true的VRDisplay实例                |
-| appCodeName         | 即使在非Mozilla浏览器中也会返回"Mozilla"                          |
-| appName             | 浏览器全名                                                 |
-| appVersion          | 浏览器版本。通常与实际的浏览器版本不一致                                  |
-| battery             | 返回暴露Battery Status API的BatteryManager对象               |
-| buildId             | 浏览器的构建编号                                              |
-| connection          | 返回暴露Network Information API的NetworkInformation对象      |
-| cookieEnabled       | 返回布尔值，表示是否启用了 cookie                                  |
-| credentials         | 返回暴露Credentials Management API的CredentialsContainer对象 |
-| deviceMemory        | 返回单位为GB的设备内存容量                                        |
-| doNotTrack          | 返回用户的"不跟踪"（do-not-track）设置                            |
-| geolocation         | 返回暴露Geolocation API的Geolocation对象                     |
-| getVRDisplays()     | 返回数组，包含可用的每个VRDisplay实例                               |
-| getUserMedia()      | 返回与可用媒体设备硬件关联的流                                       |
-| hardwareConcurrency | 返回设备的处理器核心数量                                          |
-| javaEnabled         | 返回布尔值，表示浏览器是否启用了 Java                                 |
-| language            | 返回浏览器的主语言                                             |
-| languages           | 返回浏览器偏好的语言数组                                          |
-| locks                         | 返回暴露Web Locks API的LockManager对象                |
-| mediaCapabilities             | 返回暴露Media Capabilities API的MediaCapabilities对象 |
-| mediaDevices                  | 返回可用的媒体设备                                      |
-| maxTouchPoints                | 返回设备触摸屏支持的最大触点数                                |
-| mimeTypes                     | 返回浏览器中注册的MIME类型数组                              |
-| onLine                        | 返回布尔值，表示浏览器是否联网                                |
-| oscpu                         | 返回浏览器运行设备的操作系统和（或）CPU                          |
-| permissions                   | 返回暴露Permissions API的Permissions对象              |
-| platform                      | 返回浏览器运行的系统平台                                   |
-| plugins                       | 返回浏览器安装的插件数组。在 IE中，这个数组包含页面中所有<embed>元素        |
-| product                       | 返回产品名称（通常是"Gecko"）                             |
-| productSub                    | 返回产品的额外信息（通常是Gecko的版本）                         |
-| registerProtocolHandler()     | 将一个网站注册为特定协议的处理程序                              |
-| requestMediaKeySystemAccess() | 返回一个期约，解决为MediaKeySystemAccess对象               |
-| sendBeacon()                  | 异步传输一些小数据                                      |
-| serviceWorker                 | 返回用来与ServiceWorker实例交互的ServiceWorkerContainer  |
-| share()                       | 返回当前平台的原生共享机制                                  |
-| storage                       | 返回暴露Storage API的StorageManager对象               |
-| userAgent                     | 返回浏览器的用户代理字符串                                  |
-| vendor                        | 返回浏览器的厂商名称                                     |
-| vendorSub                     | 返回浏览器厂商的更多信息                                   |
-| vibrate()                     | 触发设备振动                                         |
-| webdriver                     | 返回浏览器当前是否被自动化程序控制                              |
+根据《JavaScript 高级程序设计》（第4版），**匿名函数**和**闭包**是两个不同的概念，尽管它们经常一起出现且容易混淆。
 
-[REF_2]
+### 1. 定义上的本质区别
+
+*   **匿名函数**：指的是没有名称的函数表达式。在 JavaScript 中，函数表达式不需要写出函数名称，这种没有名称的函数被称为匿名函数。[REF_16]
+*   **闭包**：指的是那些引用了另一个函数作用域中变量的函数，通常是在嵌套函数中实现的。[REF_5]
+
+简而言之，匿名函数描述的是函数的**命名状态**（是否有名字），而闭包描述的是函数的**作用域特性**（是否捕获并保留了外部变量）。
+
+### 2. 两者之间的关系
+
+书中明确指出：“**匿名函数经常被人误认为是闭包**”。这是因为闭包通常通过返回一个匿名函数来实现，但并非所有匿名函数都是闭包，也并非只有匿名函数才能成为闭包。[REF_5]
+
+*   **匿名函数不一定是闭包**：如果一个匿名函数不引用任何外部作用域的变量，它就不是闭包。例如，立即调用的函数表达式（IIFE）通常是一个匿名函数，但如果它不保留对外部变量的引用，执行完毕后其作用域链即可被销毁，不构成持久的闭包内存占用。[REF_14]
+*   **闭包可以是具名函数**：虽然常见的是返回匿名函数形成闭包，但只要一个内部函数引用了外部函数的变量，无论该内部函数是否有名字，都构成了闭包。
+
+### 3. 代码示例对比
+
+以下展示了 `createComparisonFunction` 中的闭包实现，其中返回的是一个匿名函数，但该匿名函数因为引用了外部变量 `propertyName` 而成为了闭包：[REF_5]
 
 
+```
+function createComparisonFunction(propertyName) {
+  return function(object1, object2) {
+    let value1 = object1[propertyName];
+    let value2 = object2[propertyName];
+    if (value1 < value2) {
+      return -1;
+    } else if (value1 > value2) {
+      return 1;
+    } else {
+      return 0;
+    }
+  };
+}
+```
 
-`navigator` 对象实现了多个接口定义的属性和方法，通常用于确定浏览器的类型及系统能力。[REF_1][REF_3]
+
+而在 IIFE 的例子中，虽然使用了匿名函数，但其主要目的是模拟块级作用域或立即执行，若未产生对外部变量的持久引用，则不涉及典型的闭包内存保留问题：[REF_14]
+
+
+```
+(function() { // 块级作用域 })();
+```
+
+
+### 总结
+
+*   **匿名函数**是一种语法形式（无名字的函数）。
+*   **闭包**是一种运行时行为（函数携带了其创建时的词法环境）。
+*   二者常结合使用，但不能等同。理解这一区别有助于避免将“没有名字”误解为“具有闭包特性”。
 
 <details>
 <summary>References:</summary>
 
-- **[REF_1]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第12章　BOM -> 12.3　navigator对象 ·p.399 · text
-- **[REF_2]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第12章　BOM -> 12.3　navigator对象 ·p.399 · table
-- **[REF_3]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第12章　BOM -> 12.3　navigator对象 ·p.400 · text
+- **[REF_5]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第10章　函 数 -> 10.14　闭包 ·p.333 · text
+- **[REF_14]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第10章　函 数 -> 10.15　立即调用的函数表达式 ·p.338 · text
+- **[REF_16]** /Users/sunxin/Library/CloudStorage/OneDrive-Personal/ebook/JavaScript高级程序设计（第4版） (马特·弗里斯比 Matt Frisbie，李松峰 译) .pdf· 第10章　函 数 -> 10.17　小结 ·p.345 · text
 
 </details>

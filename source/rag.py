@@ -14,7 +14,7 @@ from source.types import Element, DatabaseItem, DatabaseItemBbox
 from source.database import Database
 class Rag:
     def __init__(self):
-        pass
+        self._orchestrate=Orchestrate()
     async def prepare(self,filename:str):
         print("start parsing file:",filename)
         data=await ParseFactory.process(filename)
@@ -60,6 +60,5 @@ class Rag:
         await obj_db.write(db_data)
         print("end writing database")
     async def question(self,question: str):
-        obj=Orchestrate()
-        text=await obj.process(question)
+        text=await self._orchestrate.process(question)
         return text

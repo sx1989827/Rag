@@ -2,3 +2,8 @@
 *.pyc
 /.idea
 /cache
+
+# debug output
+raw.md
+test.md
+test1.md

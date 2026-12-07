@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 import hashlib
 import json
+from pathlib import Path
 import re
 import unicodedata
 from PIL import Image
@@ -176,6 +177,13 @@ def to_data_url(rgb: Image.Image, max_side: int = 1600) -> str:
     return f"data:image/png;base64,{b64}"
 
 def generate_content_hash(path: str, dpi: int = 50) -> str:
+    if Path(path).suffix.lower() == ".txt":
+        h = hashlib.sha256()
+        h.update(b"txt:utf-8-sig:v1;")
+        with open(path, "rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                h.update(block)
+        return h.hexdigest()
     h = hashlib.sha256()
     h.update(f"pymupdf={pymupdf.VersionBind};mupdf={pymupdf.version[1]};dpi={dpi};".encode())
     with pymupdf.open(path) as doc:

@@ -37,6 +37,7 @@ pipeline_options.accelerator_options = AcceleratorOptions(
 pipeline_options.generate_picture_images = True
 pipeline_options.images_scale = 2.0
 pipeline_options.do_picture_classification=True
+pipeline_options.do_ocr=False
 convertor = DocumentConverter(
     format_options={
         InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)

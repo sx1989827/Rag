@@ -76,6 +76,8 @@ async def embed_query(question: str)->tuple[str,str]:
         return (await _embed([question], "query"))[0]
 
 async def generate_rerank(question:str,data: list[QueryItem])->list[tuple[QueryItem,float]]:
+    if not data:
+        return []
     pairs = [(question, item.embed_text) for item in data]
     if OFFLINE:
         scores: list[float] = await asyncio.to_thread(compute_scores, pairs, normalize=True)  # type: ignore

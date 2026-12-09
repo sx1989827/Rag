@@ -1,4 +1,5 @@
 import asyncio
+import os
 from typing import Any, Tuple
 
 from psycopg import Connection, Cursor, connection_async, AsyncConnection, AsyncCursor
@@ -219,10 +220,15 @@ class Database:
         async with Database._pool.connection() as conn:
             cur=await conn.execute("select * from book_item where id = %s",(id,))
             item=await cur.fetchone()
+            cur = await conn.execute("select payload from book_chunks where path = %s", (item["path"],))
+            all_payload = await cur.fetchall()
             if not item:
                 return
             async with conn.transaction(), conn.cursor() as cur:
                 await asyncio.gather(cur.execute("delete from book_item where id = %s", (id,)),
                                      cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],)),
                                      cur.execute("delete from book_chunks where path = %s", (item["path"],)))
+                for item in all_payload:
+                    if item["payload"] and item["payload"].endswith(".png"):
+                        os.remove(item["payload"])
         return

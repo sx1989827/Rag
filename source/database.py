@@ -1,5 +1,6 @@
 import asyncio
 import os
+from pathlib import Path
 from typing import Any, Tuple
 
 from psycopg import Connection, Cursor, connection_async, AsyncConnection, AsyncCursor
@@ -225,10 +226,10 @@ class Database:
             if not item:
                 return
             async with conn.transaction(), conn.cursor() as cur:
-                await asyncio.gather(cur.execute("delete from book_item where id = %s", (id,)),
-                                     cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],)),
-                                     cur.execute("delete from book_chunks where path = %s", (item["path"],)))
-                for item in all_payload:
-                    if item["payload"] and item["payload"].endswith(".png"):
-                        os.remove(item["payload"])
+                await cur.execute("delete from book_item where id = %s", (id,)),
+                await cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],))
+                await cur.execute("delete from book_chunks where path = %s", (item["path"],))
+            for item_payload in all_payload:
+                if item_payload and item_payload["payload"] and item_payload["payload"].endswith(".png"):
+                    Path(item_payload["payload"]).unlink(missing_ok=True)
         return

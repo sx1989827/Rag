@@ -2,7 +2,7 @@ from pathlib import Path
 
 from source.parse.pdf_parse import PdfParse
 from source.parse.text_parse import TextParse
-from source.types import FileType, Element
+from source.types import FileType, Element, BookItem
 
 
 class ParseFactory:
@@ -16,7 +16,7 @@ class ParseFactory:
         return FileType.UNKNOWN
 
     @staticmethod
-    async def process(path:str) -> list[Element]:
+    async def process(path:str) -> tuple[list[Element],BookItem|None]:
         file_type = ParseFactory._check_file_type(path)
         if file_type == FileType.PDF:
             print("start parsing PDF")

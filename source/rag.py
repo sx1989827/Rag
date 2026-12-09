@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Sequence, AsyncGenerator
 
-from source.config import OFFLINE
+from source.config import OFFLINE, VERSION
 from source.orchestrate import Orchestrate
 from source.parse.parse_factory import ParseFactory
 from source.sparse import encode_corpus
@@ -10,14 +10,14 @@ from source.util import is_toc_or_noise, generate_embed_text, cache_key
 import json
 
 from source.parse.parse import Parse
-from source.types import Element, DatabaseItem, DatabaseItemBbox, OutputItem
+from source.types import Element, DatabaseItem, DatabaseItemBbox, OutputItem, BookItemStatus
 from source.database import Database
 class Rag:
     def __init__(self):
         self._orchestrate=Orchestrate()
     async def prepare(self,filename:str):
         print("start parsing file:",filename)
-        data=await ParseFactory.process(filename)
+        data,file_hash_item=await ParseFactory.process(filename)
         if not data:
             return
         print("start preparing database")
@@ -58,6 +58,10 @@ class Rag:
                 chunk_hash=chunk_hash
             ))
         await obj_db.write(db_data)
+        if file_hash_item:
+            file_hash_item.status = BookItemStatus.DONE
+            file_hash_item.version = VERSION
+            await obj_db.update_book_item(file_hash_item)
         print("end writing database")
     async def question(self,question: str)->AsyncGenerator[OutputItem, None]:
         generator=self._orchestrate.process(question)

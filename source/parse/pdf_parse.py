@@ -32,7 +32,7 @@ _opts.indent_size = 2
 
 pipeline_options = PdfPipelineOptions()
 pipeline_options.accelerator_options = AcceleratorOptions(
-    device=AcceleratorDevice.MPS
+    device=AcceleratorDevice.AUTO
 )
 pipeline_options.generate_picture_images = True
 pipeline_options.images_scale = 2.0
@@ -124,7 +124,6 @@ class PdfParse(Parse):
                              artifacts_dir=(self._cache_path / f"{self._file_hash}_artifacts").resolve())
             os.replace(hash_path + ".tmp", hash_path)
             gc.collect()
-            torch.mps.empty_cache()
         file_title = doc.name
         self._doc=doc
         items = list(doc.iterate_items())

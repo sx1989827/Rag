@@ -4,6 +4,8 @@ from concurrent.futures import ProcessPoolExecutor
 import janus
 import logging
 
+from source.database import Database
+
 logger = logging.getLogger(__name__)
 from source.rag import Rag
 
@@ -13,6 +15,8 @@ def run_prepare(path:str):
 
 async def ingest_thread(pool:ProcessPoolExecutor,queue:janus.Queue):
     loop=asyncio.get_running_loop()
+    database=Database()
+    await database.connect()
     while True:
         path=await queue.async_q.get()
         try:
@@ -24,6 +28,7 @@ async def ingest_thread(pool:ProcessPoolExecutor,queue:janus.Queue):
             )
             print(f"Completed: {path}", flush=True)
         except Exception:
+            await database.remove_book(path=path)
             logger.exception(f"Prepare failed: {path}")
         finally:
             queue.async_q.task_done()

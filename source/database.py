@@ -215,18 +215,21 @@ class Database:
             await cur.close()
             return [BookItem(**item) for item in data]
 
-    async def remove_book(self,id:int):
+    async def remove_book(self,id:int|None=None,path:str|None=None):
         if not Database._pool:
             return
         async with Database._pool.connection() as conn:
-            cur=await conn.execute("select * from book_item where id = %s",(id,))
+            if id:
+                cur=await conn.execute("select * from book_item where id = %s",(id,))
+            else:
+                cur = await conn.execute("select * from book_item where path = %s", (path,))
             item=await cur.fetchone()
             if not item:
                 return
             cur = await conn.execute("select payload from book_chunks where path = %s", (item["path"],))
             all_payload = await cur.fetchall()
             async with conn.transaction(), conn.cursor() as cur:
-                await cur.execute("delete from book_item where id = %s", (id,)),
+                await cur.execute("delete from book_item where id = %s", (item["id"],)),
                 await cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],))
                 await cur.execute("delete from book_chunks where path = %s", (item["path"],))
             for item_payload in all_payload:

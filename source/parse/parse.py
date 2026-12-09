@@ -39,21 +39,25 @@ class Parse(ABC):
     @abstractmethod
     async def _parse(self, meta_title: str,tocs:list[TocItem]):
         pass
-    async def _process_content(self,tocs:list[TocItem], meta_title:str):
+    async def _process_content(self,tocs:list[TocItem], meta_title:str)-> BookItem | None:
         file_hash_item = await self._check_hash()
         if not file_hash_item:
-            return
+            return None
         await self._parse(meta_title, tocs)
         await self._process_cache(file_hash_item)
-    async def process(self)->list[Element]:
+        return file_hash_item
+    async def process(self)->tuple[list[Element],BookItem|None]:
         await self._db.connect()
         print("process toc")
         tocs, meta_title =await self._process_toc()
         print("process content")
-        await self._process_content(tocs, meta_title)
-        print("process chunks")
-        chunks = self._process_chunks()
-        return chunks
+        file_hash_item=await self._process_content(tocs, meta_title)
+        if file_hash_item:
+            print("process chunks")
+            chunks = self._process_chunks()
+            return chunks,file_hash_item
+        else:
+            return [],None
     async def _process_table_description(self,key_content:str,title:str,context_before:str,payload:str,context_after:str,sections:str,semaphore:Semaphore):
         async with semaphore:
             messages: list[ChatCompletionMessageParam] = [
@@ -257,11 +261,6 @@ class Parse(ABC):
                  (description, key1)
                  in image_request_list_filter])
         await asyncio.gather(_table(),_image())
-        if not file_hash_item:
-            return
-        file_hash_item.status = BookItemStatus.DONE
-        file_hash_item.version = VERSION
-        await self._db.update_book_item(file_hash_item)
     def _process_chunks(self):
         chunks: list[Element] = []
         for index, obj in enumerate(self._elements):

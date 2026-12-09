@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict
 
 load_dotenv()
+STATIC_ADDRESS="http://127.0.0.1:8000/static/"
 VERSION=4
 OFFLINE=0
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sunxin@localhost/sunxin")
@@ -100,14 +101,14 @@ USER_PROMPT = """
 SCHEMA = {
             "type": "object",
             "properties": {
+                "answer": {"type": "string"},
                 "used_images": {"type": "array", "items": {"type": "string"}},
                 "used_tables": {"type": "array", "items": {"type": "string"}},
                 "used_references": {
                     "type": "array",
                     "items": {"type": "string"}
                 },
-                "used_codes": {"type": "array", "items": {"type": "string"}},
-                "answer": {"type": "string"}
+                "used_codes": {"type": "array", "items": {"type": "string"}}
             },
             "required": ["answer", "used_images", "used_tables", "used_references", "used_codes"]
         }

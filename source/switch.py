@@ -53,7 +53,7 @@ async def _embed(texts: list[str], text_type: str) -> list[tuple[str, str]]:
     items = sorted(resp.embeddings, key=lambda e: e.index)
     if len(items) != len(texts):
         raise RuntimeError(f"embedding count mismatch: {len(items)} != {len(texts)}")
-    return [(json.dumps(e.embedding), _to_sparsevec(e.sparse_embedding or [])) for e in items]
+    return [(json.dumps(e.embedding), _to_sparsevec(getattr(e, "sparse_embedding", None) or [])) for e in items]
 
 
 async def embed_contents(texts:list[str])->tuple[list[str],list[str]]:

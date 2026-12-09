@@ -1,19 +1,21 @@
 import asyncio
 from collections import deque
+from collections.abc import AsyncGenerator
 from dataclasses import replace
 
+import jiter
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMessageParam, \
     ChatCompletionUserMessageParam
 from openai.types.shared_params.response_format_json_schema import JSONSchema, ResponseFormatJSONSchema
 
 from source.config import BASE_URL, API_KEY, MODEL, MODEL_VLM, ROUTER_SYSTEM_PROMPT, ROUTER_USER_PROMPT, \
-    SCHEMA, RouterSchema
+    SCHEMA, RouterSchema, STATIC_ADDRESS
 from openai import AsyncOpenAI
 import json
 from urllib.parse import quote
 from source.database import Database
 from source.switch import embed_query, generate_rerank
-from source.types import QueryItem
+from source.types import QueryItem, OutputItem, OutputItemType
 from source.util import replace_first_remove_rest
 from source.config import USER_PROMPT
 from source.config import SYSTEM_PROMPT
@@ -51,10 +53,11 @@ class Orchestrate:
         print(f"dense={len(dense)} sparse={len(sparse)} "
               f"sparse_only={len(merged) - len(dense)}")
         return list(merged.values())
-    async def _output(self,data: list[QueryItem], question: str):
+    async def _output(self,data: list[QueryItem], question: str)->AsyncGenerator[OutputItem, None]:
         if not data:
             self._last_chunks=[]
-            return "Not mentioned in the references."
+            yield OutputItem(type=OutputItemType.ANSWER, content="Not mentioned in the references.")
+            return
         context = ""
         for item in data:
             id = len(self._references) + 1
@@ -68,9 +71,9 @@ class Orchestrate:
             }
             if item.type == "image":
                 key = f"IMG_{id}"
-                self._images[key] = item.payload if item.payload else ""
+                self._images[key] = STATIC_ADDRESS+quote(item.payload, safe='/:').split("/")[-1] if item.payload else ""
                 context += f"<ref id='{ref_id}'>\n\nImage Id:[{key}]\nImage Description:{item.content}\n\n</ref>\n\n"
-                self._references[ref_id]["payload"] = item.payload
+                self._references[ref_id]["payload"] = self._images[key]
                 self._references[ref_id]["key_id"] = key
             elif item.type == "table":
                 key = f"TABLE_{id}"
@@ -89,7 +92,9 @@ class Orchestrate:
                 )
                 context += f"<ref id='{ref_id}'>\n\n{new_text}\n\n</ref>\n\n"
         if not MODEL:
-            return ""
+            yield OutputItem(type=OutputItemType.ANSWER, content="Model not supported")
+            return
+        yield OutputItem(type=OutputItemType.IMG, content=self._images)
         history_message="(none)"
         if len(self._history_message_deque)>0 and self._route_info and self._route_info.is_follow_up:
             history_message = "\n\n".join([f"question:{item['question']}\nanswer:{item['answer']}" for item in list(self._history_message_deque)])
@@ -106,7 +111,8 @@ class Orchestrate:
         print("start calling llm")
         with open("raw.md","w",encoding="utf-8") as f:
             json.dump(messages,f,ensure_ascii=False,indent=4)
-        resp = await self._client.chat.completions.create(model=MODEL, messages=messages, stream=False, temperature=0, response_format=ResponseFormatJSONSchema(
+        yield OutputItem(type=OutputItemType.PROCESS, content="start feeding materials into llm")
+        stream = await self._client.chat.completions.create(model=MODEL, messages=messages, stream=True, temperature=0, response_format=ResponseFormatJSONSchema(
                 type="json_schema",
                 json_schema=JSONSchema(
                     name="rag",
@@ -114,7 +120,19 @@ class Orchestrate:
                     schema=SCHEMA,
                 ),
             ),extra_body={"enable_thinking": False})
-        result = resp.choices[0].message.content
+        buf, sent = "", 0
+        try:
+            async for chunk in stream:
+                if not chunk.choices or not (d := chunk.choices[0].delta.content):
+                    continue
+                buf += d
+                ans = jiter.from_json(buf.encode(), partial_mode="trailing-strings").get("answer", "")
+                if len(ans) > sent:
+                    yield OutputItem(type=OutputItemType.STREAM, content=ans[sent:])
+                    sent = len(ans)
+        finally:
+            await stream.close()
+        result = buf
         print("start parsing output")
         try:
             parsed = json.loads(result)
@@ -162,7 +180,7 @@ class Orchestrate:
                         used_references.append(reference_id)
         for key in used_images.copy():
             if key in self._images and answer.find(f"[{key}]") != -1:
-                answer = answer.replace(f"[{key}]", f"\n\n![]({quote(self._images[key], safe='/:')})\n\n")
+                answer = answer.replace(f"[{key}]", f"\n\n![]({self._images[key]})\n\n")
                 used_images.remove(key)
                 for reference_id, obj in self._references.items():
                     if obj["type"] == "image" and obj["key_id"] == key and not reference_id in used_references:
@@ -173,20 +191,25 @@ class Orchestrate:
                 continue
             if ref["type"] == "image" and ref["key_id"] in used_images:
                 answer = replace_first_remove_rest(answer, f"[{reference_id}]",
-                                                   f"\n\n![]({quote(ref['payload'], safe='/:')})\n\n[{reference_id}]\n\n")
+                                                   f"\n\n![]({ref['payload']})\n\n[{reference_id}]\n\n")
             elif ref["type"] == "table" and ref["key_id"] in used_tables:
                 answer = replace_first_remove_rest(answer, f"[{reference_id}]",
                                                    f"\n\n{ref['payload']}\n\n[{reference_id}]\n\n")
         answer += "\n\n<details>\n<summary>References:</summary>\n\n"
         used_references.sort(key=lambda r: int(r.split("_")[1]))
         self._last_chunks = [self._references[r]["item"] for r in used_references if r in self._references]
+        sorted_reference:dict[str,int]={}
         for reference_id in used_references:
             ref = self._references.get(reference_id)
             if not ref:
                 continue
-            answer += f"- **[{reference_id}]** {ref['path']}" +  (f"· {ref['section']} ·" if ref['section'] else " · ")+ f"p.{ref['page']} · {ref['type']}\n"
+            sorted_reference[reference_id]=len(sorted_reference)+1
+            answer += f"- **[{reference_id}]** {ref['path'].split('/')[-1]}" +  (f"· {ref['section']} ·" if ref['section'] else " · ")+ f"p.{ref['page']} · {ref['type']}\n"
         answer += "\n</details>\n"
-        return answer
+        for key,value in sorted_reference.items():
+            answer=answer.replace(f"[{key}]", f"[{value}]")
+        yield OutputItem(type=OutputItemType.ANSWER, content=answer)
+        return
 
     async def _rerank(self,data: list[QueryItem], question: str, size: int):
         arr_all = await generate_rerank(question,data)
@@ -238,20 +261,22 @@ class Orchestrate:
                                                           response_format=RouterSchema, extra_body={"enable_thinking": False})
         result = resp.choices[0].message.parsed
         return result
-    async def process(self,question: str):
+    async def process(self,question: str)->AsyncGenerator[OutputItem,None]:
         self._codes = {}
         self._images = {}
         self._tables = {}
         self._references = {}
         print("start query routing")
+        yield OutputItem(type=OutputItemType.PROCESS, content="start query routing")
         self._route_info,data = await asyncio.gather(self._request_query_routing(question),self._query(question, 30))
         if not self._route_info:
             self._last_chunks = []
-            return ""
+            return
         print("query routing:", self._route_info)
         if self._route_info.type=="chitchat":
             self._last_chunks = []
-            return self._route_info.direct_reply
+            yield OutputItem(type=OutputItemType.ANSWER,content=self._route_info.direct_reply)
+            return
         else:
             if not self._route_info.is_follow_up:
                 self._last_chunks = []
@@ -266,18 +291,21 @@ class Orchestrate:
                     sub_reranked_data = await self._rerank(sub_data, sub_question, 10)
                     sub_result = self._mmr(sub_reranked_data, 5, 0.85)
                     return sub_result
+                yield OutputItem(type=OutputItemType.PROCESS, content="start handling sub queries")
                 results=await asyncio.gather(*([_process(question) for question in self._route_info.sub_queries] or [_process(question)]))
-                print("start doing mmr")
                 merged: dict[int, QueryItem] = {}
                 for items in results:
                     for item in items:
                         merged.setdefault(item.id, item)
                 mmr_data=list(merged.values())
                 print("start doing expand")
+                yield OutputItem(type=OutputItemType.PROCESS, content="start expand")
                 expand_data = await self._expand(mmr_data)
                 print("start feeding results into llm")
-                text = await self._output(expand_data, question)
-                return text
+                generator = self._output(expand_data, question)
+                async for obj in generator:
+                    yield obj
+                return
             else:
                 real_question=question
                 if len(self._history_message_deque)>0 and self._route_info.is_follow_up and self._route_info.sub_queries:
@@ -295,14 +323,19 @@ class Orchestrate:
                             data.append(item)
                 else:
                     self._last_chunks=[]
+                yield OutputItem(type=OutputItemType.PROCESS, content="start rerank")
                 reranked_data = await self._rerank(data, real_question, top_rerank)
                 print("start doing mmr")
+                yield OutputItem(type=OutputItemType.PROCESS, content="start mmr")
                 result = self._mmr(reranked_data, top_mmr,fusion)
                 if is_expand:
                     print("start doing expand")
+                    yield OutputItem(type=OutputItemType.PROCESS, content="start expand")
                     expand_data = await self._expand(result)
                 else:
                     expand_data=result
                 print("start feeding results into llm")
-                text = await self._output(expand_data, question)
-                return text
+                generator = self._output(expand_data, question)
+                async for obj in generator:
+                    yield obj
+                return

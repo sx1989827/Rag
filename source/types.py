@@ -3,7 +3,8 @@ from enum import StrEnum
 from typing import TypedDict
 
 from PIL import Image
-from typing_extensions import NotRequired
+from typing_extensions import NotRequired, Any
+
 
 class TitleWrap(TypedDict):
     file_title: str
@@ -105,3 +106,14 @@ class BookItem:
     path:str
     status:BookItemStatus
     id:str|None=None
+
+class OutputItemType(StrEnum):
+    PROCESS="process"
+    STREAM="stream"
+    ANSWER="answer"
+    IMG="img"
+
+@dataclass
+class OutputItem:
+    type:OutputItemType
+    content:Any

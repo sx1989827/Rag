@@ -2,6 +2,8 @@ import asyncio
 from concurrent.futures import ProcessPoolExecutor
 
 from source.rag import Rag
+from source.types import OutputItemType
+
 
 def run_prepare(path:str):
     asyncio.run(Rag().prepare(path))
@@ -13,11 +15,13 @@ async def run():
     # pool.shutdown()
     obj = Rag()
     #await obj.prepare('/Users/sunxin/Downloads/《屌丝传》（全本七十六章）.pdf')
-    text = await obj.question("js里面闭包是什么意思呢?")
-    with open("test1.md", "w", encoding="utf-8") as f:
-        f.write(text)
-    text = await obj.question("它和匿名函数又有什么区别呢?")
-    with open("test.md", "w", encoding="utf-8") as f:
-        f.write(text)
+    async for content in obj.question("js里面闭包是什么意思呢?"):
+        if content.type==OutputItemType.ANSWER:
+            with open("test1.md", "w", encoding="utf-8") as f:
+                f.write(content.content)
+    async for content in obj.question("它和匿名函数又有什么区别呢?"):
+        if content.type==OutputItemType.ANSWER:
+            with open("test.md", "w", encoding="utf-8") as f:
+                f.write(content.content)
 if __name__ == "__main__":
     asyncio.run(run())

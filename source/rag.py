@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Sequence, AsyncGenerator
 
 from source.config import OFFLINE
 from source.orchestrate import Orchestrate
@@ -10,7 +10,7 @@ from source.util import is_toc_or_noise, generate_embed_text, cache_key
 import json
 
 from source.parse.parse import Parse
-from source.types import Element, DatabaseItem, DatabaseItemBbox
+from source.types import Element, DatabaseItem, DatabaseItemBbox, OutputItem
 from source.database import Database
 class Rag:
     def __init__(self):
@@ -59,6 +59,7 @@ class Rag:
             ))
         await obj_db.write(db_data)
         print("end writing database")
-    async def question(self,question: str):
-        text=await self._orchestrate.process(question)
-        return text
+    async def question(self,question: str)->AsyncGenerator[OutputItem, None]:
+        generator=self._orchestrate.process(question)
+        async for content in generator:
+            yield content

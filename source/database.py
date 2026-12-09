@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, Tuple
 
 from psycopg import Connection, Cursor, connection_async, AsyncConnection, AsyncCursor
@@ -201,3 +202,27 @@ class Database:
                 else:
                     await cur.execute("update book_item set path=%s where path = %s",(new_path,old_path))
                 await cur.execute("update book_chunks set path=%s where path = %s",(new_path,old_path))
+
+    async def list_book(self)->list[BookItem]:
+        if not Database._pool:
+            return []
+        async with Database._pool.connection() as conn:
+            cur = await conn.execute(
+                "select * from book_item")
+            data = await cur.fetchall()
+            await cur.close()
+            return [BookItem(**item) for item in data]
+
+    async def remove_book(self,id:int):
+        if not Database._pool:
+            return
+        async with Database._pool.connection() as conn:
+            cur=await conn.execute("select * from book_item where id = %s",(id,))
+            item=await cur.fetchone()
+            if not item:
+                return
+            async with conn.transaction(), conn.cursor() as cur:
+                await asyncio.gather(cur.execute("delete from book_item where id = %s", (id,)),
+                                     cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],)),
+                                     cur.execute("delete from book_chunks where path = %s", (item["path"],)))
+        return

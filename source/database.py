@@ -221,10 +221,10 @@ class Database:
         async with Database._pool.connection() as conn:
             cur=await conn.execute("select * from book_item where id = %s",(id,))
             item=await cur.fetchone()
-            cur = await conn.execute("select payload from book_chunks where path = %s", (item["path"],))
-            all_payload = await cur.fetchall()
             if not item:
                 return
+            cur = await conn.execute("select payload from book_chunks where path = %s", (item["path"],))
+            all_payload = await cur.fetchall()
             async with conn.transaction(), conn.cursor() as cur:
                 await cur.execute("delete from book_item where id = %s", (id,)),
                 await cur.execute("delete from book_cache where file_content_hash = %s", (item["content_hash"],))
@@ -232,4 +232,5 @@ class Database:
             for item_payload in all_payload:
                 if item_payload and item_payload["payload"] and item_payload["payload"].endswith(".png"):
                     Path(item_payload["payload"]).unlink(missing_ok=True)
+            Path(item["path"]).unlink(missing_ok=True)
         return

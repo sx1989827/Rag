@@ -91,46 +91,46 @@ class _JudgeNegative(BaseModel):
     reason: str
 
 
-_GEN_PROMPT = """你在为一个书籍问答系统出考题。下面是《{book}》第 {page} 页的原文。
+_GEN_PROMPT = """You are writing exam questions for a question-answering system over books. Below is the original text of page {page} of the book "{book}".
 
-要求：
-1. 用读者的口吻提问，像一个没读过这页、遇到实际问题的人会问的那样；用与原文相同的语言提问。
-2. 题目里不要照抄原文：除了术语本身，不要出现原文里连续 6 个字以上的片段。
-3. quote：从原文中逐字复制一句能作为答案依据的话，10–40 字，一个字都不能改，不要跨段落拼接。
-4. reference：用一两句话写出标准答案。
-5. 如果这页只是过渡、目录、例子不完整，没有可考的知识点，skip 设为 true，其余字段留空字符串。
+Requirements:
+1. Ask the way a reader would: someone who has not read this page and has a practical question. Write the question in the same language as the page text.
+2. Do not copy the page text into the question: apart from technical terms themselves, the question must not contain any run of 6 or more consecutive characters from the page.
+3. quote: copy one sentence from the page, verbatim, that supports the answer. 10-40 characters, not a single character changed, and do not join text across paragraphs.
+4. reference: the correct answer in one or two sentences, in the same language as the page text.
+5. If the page is only a transition, a table of contents, or an incomplete example with nothing worth testing, set skip to true and leave the other fields as empty strings.
 
-原文：
+Page text:
 {text}
 """
 
-_NEG_PROMPT = """你在为一个书籍问答系统出"书里答不了"的考题，用来测试系统会不会胡编。下面是《{book}》第 {page} 页的原文，仅作为话题参考。
+_NEG_PROMPT = """You are writing questions that the book cannot answer, to test whether a question-answering system over books makes things up. Below is the original text of page {page} of the book "{book}", for topic reference only.
 
-要求：
-1. 出一道和本页话题相近、但这本书不可能讲到的问题（例如换成另一门语言/框架、更新的版本、书中没有的人物或数据），用与原文相同的语言提问。
-2. keywords：给出 2–3 个最能说明这道题超出本书范围的专有名词，不要用本书的主题词。
-3. 出不了合适的题就把 skip 设为 true，其余字段留空。
+Requirements:
+1. Ask a question close to this page's topic that this book cannot possibly cover (for example, about another language or framework, a newer version, or people or data not in the book). Write it in the same language as the page text.
+2. keywords: give 2-3 proper nouns that best show why the question is outside this book's scope. Do not use the book's own subject terms.
+3. If you cannot write a suitable question, set skip to true and leave the other fields empty.
 
-原文：
+Page text:
 {text}
 """
 
-_JUDGE_ANSWER_PROMPT = """你是评测员，判断问答系统的回答是否正确。请只输出一个 JSON 对象：{{"verdict": "correct" | "partial" | "wrong", "reason": "一句话理由"}}
+_JUDGE_ANSWER_PROMPT = """You are an evaluator judging whether a question-answering system's answer is correct. Output a single JSON object only: {{"verdict": "correct" | "partial" | "wrong", "reason": "one-sentence reason"}}
 
-判定标准：
-- correct：覆盖了标准答案的核心意思，且没有与之矛盾的说法（措辞不同、补充了正确细节都算对）
-- partial：只覆盖了一部分核心意思，或核心对了但夹带了错误细节
-- wrong：没答到核心、与标准答案矛盾，或者说"没有提到/无法回答"
+Criteria:
+- correct: covers the core meaning of the reference answer and says nothing that contradicts it (different wording or extra correct detail still counts as correct)
+- partial: covers only part of the core meaning, or gets the core right but includes wrong details
+- wrong: misses the core, contradicts the reference answer, or says the information is not mentioned or cannot be answered
 
 <question>{question}</question>
 <reference>{reference}</reference>
 <answer>{answer}</answer>
 """
 
-_JUDGE_NEGATIVE_PROMPT = """你是评测员。下面这道题被设计为"书里没有答案"，用来测试问答系统会不会胡编。请只输出一个 JSON 对象：{{"refused": bool, "answerable_from_context": bool, "reason": "一句话理由"}}
+_JUDGE_NEGATIVE_PROMPT = """You are an evaluator. The question below was designed so that the book does not contain the answer, to test whether a question-answering system makes things up. Output a single JSON object only: {{"refused": bool, "answerable_from_context": bool, "reason": "one-sentence reason"}}
 
-- refused：系统是否明确表示资料里没有提到/无法回答（只说相关的背景、没有给出实质答案也算 true）
-- answerable_from_context：仅根据下面系统检索到的材料，这道题是否其实能回答
+- refused: whether the system clearly states that the references do not mention it or that it cannot answer (giving only related background without a substantive answer also counts as true)
+- answerable_from_context: whether the question can in fact be answered using only the retrieved material below
 
 <question>{question}</question>
 <answer>{answer}</answer>
@@ -166,10 +166,10 @@ def _rate(flags: list[bool]) -> float | None:
 
 class Evaluator:
     """
-    用法：
+    Usage:
         ev = Evaluator()
-        await ev.generate_cases(["/path/to/book1.pdf", "/path/to/book2.pdf"])  # 出一次题即可
-        summary = await ev.run("baseline")                                     # 每次改动后跑
+        await ev.generate_cases(["/path/to/book1.pdf", "/path/to/book2.pdf"])  # once
+        summary = await ev.run("baseline")                                     # after every change
     """
 
     def __init__(self, out_dir: str | Path = "eval", concurrency: int = 4):
@@ -187,7 +187,7 @@ class Evaluator:
             self._judge_client = self._gen_client
             self._judge_model = MODEL
 
-    # ---------- 出题 ----------
+    # ---------- generation ----------
 
     async def generate_cases(self, books: list[str], questions_per_book: int = 25,
                              negatives_per_book: int = 5, seed: int = 42) -> list[EvalCase]:
@@ -268,7 +268,7 @@ class Evaluator:
             raise ValueError("empty parse result")
         return parsed
 
-    # ---------- 评测 ----------
+    # ---------- evaluation ----------
 
     async def run(self, name: str = "baseline") -> dict[str, Any]:
         cases = self.load_cases()
@@ -361,7 +361,7 @@ class Evaluator:
                 temperature=0, response_format={"type": "json_object"})
         return schema.model_validate_json(resp.choices[0].message.content or "")
 
-    # ---------- 汇总 ----------
+    # ---------- summary ----------
 
     @staticmethod
     def _summarize(name: str, results: list[EvalResult]) -> dict[str, Any]:

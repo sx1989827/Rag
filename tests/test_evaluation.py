@@ -38,6 +38,16 @@ class GoldTest(unittest.TestCase):
         chunk = _Chunk(2, 400, 400, normalize("闭包会保留它们包含函数的作用域"))
         self.assertEqual(Evaluator._gold(self.case, [chunk]), (set(), "page_mismatch"))
 
+    def test_split_across_adjacent_chunks(self):
+        a = _Chunk(4, 312, 313, normalize("前文 闭包会保留它们"), "/a/b.pdf")
+        b = _Chunk(5, 313, 313, normalize("包含函数的作用域 后文"), "/a/b.pdf")
+        self.assertEqual(Evaluator._gold(self.case, [a, b]), ({4, 5}, "split"))
+
+    def test_split_needs_same_file(self):
+        a = _Chunk(4, 313, 313, normalize("闭包会保留它们"), "/a/b.pdf")
+        b = _Chunk(5, 313, 313, normalize("包含函数的作用域"), "/c/d.pdf")
+        self.assertEqual(Evaluator._gold(self.case, [a, b]), (set(), "parse_lost"))
+
     def test_parse_lost(self):
         chunk = _Chunk(3, 313, 313, normalize("完全不相关的内容"))
         self.assertEqual(Evaluator._gold(self.case, [chunk]), (set(), "parse_lost"))

@@ -19,6 +19,8 @@ from source.types import OutputItemType
 from source.util import is_toc_or_noise
 
 _PAGE_MARK = re.compile(r"(\d+)")
+_RUN_TIMEOUT = 300
+_JUDGE_TIMEOUT = 120
 
 
 def normalize(text: str) -> str:
@@ -35,7 +37,7 @@ def build_chunks(rows: list[dict[str, Any]]) -> list["_Chunk"]:
         following = ordered[i + 1] if i + 1 < len(ordered) and ordered[i + 1]["path"] == row["path"] else None
         end = max(row["page"], following["page"]) if following else row["page"]
         chunks.append(_Chunk(row["id"], row["page"], end,
-                             normalize((row["content"] or "") + (row["payload"] or ""))))
+                             normalize((row["content"] or "") + (row["payload"] or "")), row["path"]))
     return chunks
 
 
@@ -56,6 +58,7 @@ class _Chunk:
     start: int
     end: int
     text: str
+    path: str = ""
 
 
 @dataclass
@@ -63,9 +66,11 @@ class EvalResult:
     case: EvalCase
     answer: str = ""
     error: str = ""
-    gold_status: Literal["ok", "page_mismatch", "parse_lost", "n/a"] = "n/a"
+    gold_status: Literal["ok", "split", "page_mismatch", "parse_lost", "n/a"] = "n/a"
     gold_ids: list[int] = field(default_factory=list)
     hit_candidates: bool = False
+    hit_reranked: bool = False
+    hit_mmr: bool = False
     hit_context: bool = False
     hit_cited: bool = False
     verdict: str = ""
@@ -188,7 +193,7 @@ class Evaluator:
         self._db = Database()
         self._gen_client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
         if JUDGE_API_KEY and JUDGE_BASE_URL and JUDGE_MODEL:
-            self._judge_client = AsyncOpenAI(api_key=JUDGE_API_KEY, base_url=JUDGE_BASE_URL)
+            self._judge_client = AsyncOpenAI(api_key=JUDGE_API_KEY, base_url=JUDGE_BASE_URL, timeout=60, max_retries=2)
             self._judge_model = JUDGE_MODEL
         else:
             print("warning: JUDGE_* not set, judging with the answering model (scores will be biased)")
@@ -287,6 +292,7 @@ class Evaluator:
             if not rows:
                 print(f"warning: no chunks in database for {book}")
             chunks[book] = build_chunks(rows)
+        self._total, self._finished = len(cases), 0
         results = await asyncio.gather(*(self._eval_case(c, chunks.get(c.book, [])) for c in cases))
         summary = self._summarize(name, results)
         self._write(name, results, summary)
@@ -302,19 +308,25 @@ class Evaluator:
             for _ in range(2):
                 orchestrate = Orchestrate()
                 orchestrate.trace = {}
-                answer = ""
-                try:
+                answer: list[str] = [""]
+
+                async def consume():
                     async for item in orchestrate.process(case.question):
                         if item.type == OutputItemType.ANSWER:
-                            answer = item.content
+                            answer[0] = item.content
+
+                try:
+                    await asyncio.wait_for(consume(), _RUN_TIMEOUT)
                     result.error = ""
                     break
+                except TimeoutError:
+                    result.error = f"pipeline timeout after {_RUN_TIMEOUT}s"
                 except Exception as e:
                     result.error = repr(e)
-            result.answer = answer.split("<details>")[0].strip()
+            result.answer = answer[0].split("<details>")[0].strip()
             result.trace = orchestrate.trace or {}
-        print(f"done {case.id}" + (f" error: {result.error}" if result.error else ""))
         if result.error:
+            self._progress(case, f"error: {result.error}")
             return result
 
         if not case.negative:
@@ -322,21 +334,35 @@ class Evaluator:
             result.gold_ids, result.gold_status = sorted(gold), status
             trace = result.trace
             result.hit_candidates = bool(gold & set(trace.get("candidates", [])))
+            result.hit_reranked = bool(gold & set(trace.get("reranked", [])))
+            result.hit_mmr = bool(gold & set(trace.get("mmr", [])))
             result.hit_context = bool(gold & set(trace.get("context", [])))
             result.hit_cited = bool(gold & set(trace.get("cited", [])))
         try:
-            await self._judge(result)
+            await asyncio.wait_for(self._judge(result), _JUDGE_TIMEOUT)
+        except TimeoutError:
+            result.verdict, result.reason = "judge_error", f"judge timeout after {_JUDGE_TIMEOUT}s"
         except Exception as e:
             result.verdict, result.reason = "judge_error", repr(e)
+        self._progress(case, result.verdict)
         return result
 
+    def _progress(self, case: EvalCase, status: str) -> None:
+        self._finished += 1
+        print(f"[{self._finished}/{self._total}] {case.id}: {status}")
+
     @staticmethod
-    def _gold(case: EvalCase, chunks: list[_Chunk]) -> tuple[set[int], Literal["ok", "page_mismatch", "parse_lost"]]:
+    def _gold(case: EvalCase, chunks: list[_Chunk]) -> tuple[set[int], Literal["ok", "split", "page_mismatch", "parse_lost"]]:
+        """chunks must be ordered by (path, index), as build_chunks returns them."""
         quote = normalize(case.quote)
         gold = {c.id for c in chunks if c.start <= case.page <= c.end and quote in c.text}
         if gold:
             return gold, "ok"
-        if any(quote in c.text for c in chunks):
+        pairs = [(a, b) for a, b in zip(chunks, chunks[1:]) if a.path == b.path and quote in a.text + b.text]
+        split = {c.id for a, b in pairs if a.start <= case.page <= b.end for c in (a, b)}
+        if split:
+            return split, "split"
+        if any(quote in c.text for c in chunks) or pairs:
             return set(), "page_mismatch"
         return set(), "parse_lost"
 
@@ -373,7 +399,7 @@ class Evaluator:
     @staticmethod
     def _summarize(name: str, results: list[EvalResult]) -> dict[str, Any]:
         answerable = [r for r in results if not r.case.negative and not r.error]
-        located = [r for r in answerable if r.gold_status == "ok"]
+        located = [r for r in answerable if r.gold_status in ("ok", "split")]
         negatives = [r for r in results if r.case.negative and not r.error]
         valid_negatives = [r for r in negatives if r.verdict != "bad_question"]
 
@@ -403,6 +429,8 @@ class Evaluator:
                 "n": len(answerable),
                 "gold_status": count(answerable, "gold_status"),
                 "recall_candidates": _rate([r.hit_candidates for r in located]),
+                "recall_reranked": _rate([r.hit_reranked for r in located]),
+                "recall_mmr": _rate([r.hit_mmr for r in located]),
                 "recall_context": _rate([r.hit_context for r in located]),
                 "recall_cited": _rate([r.hit_cited for r in located]),
                 "verdict": count(answerable, "verdict"),
@@ -427,11 +455,11 @@ class Evaluator:
         with open(f"{stem}.csv", "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["id", "negative", "book", "page", "question", "reference", "answer", "gold_status",
-                             "hit_candidates", "hit_context", "hit_cited", "verdict", "reason", "error"])
+                             "hit_candidates", "hit_reranked", "hit_mmr", "hit_context", "hit_cited", "verdict", "reason", "error"])
             for r in results:
                 c = r.case
                 writer.writerow([c.id, c.negative, c.book, c.page, c.question, c.reference, r.answer,
-                                 r.gold_status, r.hit_candidates, r.hit_context, r.hit_cited,
+                                 r.gold_status, r.hit_candidates, r.hit_reranked, r.hit_mmr, r.hit_context, r.hit_cited,
                                  r.verdict, r.reason, r.error])
         with open(f"{stem}.jsonl", "w", encoding="utf-8") as f:
             for r in results:

@@ -65,6 +65,7 @@ Rules for the "answer" field:
 - When describing people, ideas, or works, describe them with evidence from the references. Do not add judgmental labels that the references do not support, and cover both strengths and weaknesses when the references show both.
 - Never invent an ID. Every [IMG_n]/[TABLE_n]/[CODE_n] must appear verbatim in the supplied references; every [REF_n] must match the id attribute of a <ref> tag.
 - Write placeholders exactly as given — no extra text inside the brackets.
+- Each [TABLE_n] / [IMG_n] placeholder may appear at most once in the answer.
 
 Formatting rules (the "answer" field is Markdown):
 - Organize the answer with ## / ### headings when it has multiple parts.
@@ -82,6 +83,8 @@ Conversation history:
 - <history> is given only to help you understand what the user is asking. It is NOT a source of facts.
 - Every fact in your answer must come from <references>. Never cite or rely on a previous answer as evidence.
 - If the user asks about something said in a previous answer, explain it using <references>; if the references do not support it, say so.
+- The answers in <history> have been post-processed: their [REF_n] citations and placeholders were removed. Do NOT imitate their format.
+- Your new answer MUST still follow every citation rule above: cite [REF_n] at the end of each paragraph that uses a reference.
 """
 USER_PROMPT = """
         <references>
@@ -95,6 +98,7 @@ USER_PROMPT = """
         Question: {question}
 
         Please answer based only on the given references.
+        Remember to cite [REF_n] at the end of each paragraph, even though the history answers contain no citations.
         Do not use outside knowledge.
         Respond with the JSON object as specified.
         """

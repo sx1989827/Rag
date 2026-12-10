@@ -139,7 +139,7 @@ class Orchestrate:
         except json.JSONDecodeError:
             parsed: Any = {"answer": result, "used_images": [], "used_tables": []}
         answer:str = parsed.get("answer", "")
-        text = re.sub(r"\[REF_\d+\]", "", answer)
+        text = re.sub(r"\s*\[REF_\d+\]", "", answer)
         text = re.sub(r"\[IMG_\d+\]", "(image)", text)
         text = re.sub(r"\[TABLE_\d+\]", "(table)", text)
         text = re.sub(r"\[CODE_\d+\]", "(code example)", text)

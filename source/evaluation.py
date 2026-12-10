@@ -26,9 +26,17 @@ def normalize(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
-def chunk_page_range(page: int, content: str) -> tuple[int, int]:
-    marks = [int(m) for m in _PAGE_MARK.findall(content or "")]
-    return page, max([page, *marks])
+def build_chunks(rows: list[dict[str, Any]]) -> list["_Chunk"]:
+    """A chunk's page is where it starts; it runs until the page where the next chunk starts.
+    Page marks are stripped from stored content, so the next chunk's page is the only end signal."""
+    chunks: list[_Chunk] = []
+    ordered = sorted(rows, key=lambda r: (r["path"], r["index"]))
+    for i, row in enumerate(ordered):
+        following = ordered[i + 1] if i + 1 < len(ordered) and ordered[i + 1]["path"] == row["path"] else None
+        end = max(row["page"], following["page"]) if following else row["page"]
+        chunks.append(_Chunk(row["id"], row["page"], end,
+                             normalize((row["content"] or "") + (row["payload"] or ""))))
+    return chunks
 
 
 @dataclass
@@ -278,8 +286,7 @@ class Evaluator:
             rows = await self._db.query_book_chunks(book)
             if not rows:
                 print(f"warning: no chunks in database for {book}")
-            chunks[book] = [_Chunk(r["id"], *chunk_page_range(r["page"], r["content"]),
-                                   normalize((r["content"] or "") + (r["payload"] or ""))) for r in rows]
+            chunks[book] = build_chunks(rows)
         results = await asyncio.gather(*(self._eval_case(c, chunks.get(c.book, [])) for c in cases))
         summary = self._summarize(name, results)
         self._write(name, results, summary)

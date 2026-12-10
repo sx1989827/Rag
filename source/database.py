@@ -79,7 +79,7 @@ class Database:
         suffix = "/" + filename
         async with Database._pool.connection() as conn:
             cur = await conn.execute(
-                "select id,page,type,content,payload from book_chunks where right(path, %s) = %s or path = %s",
+                "select id,page,type,content,payload,path,index from book_chunks where right(path, %s) = %s or path = %s",
                 (len(suffix), suffix, filename),
             )
             all_data = await cur.fetchall()

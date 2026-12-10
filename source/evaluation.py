@@ -35,7 +35,7 @@ def build_chunks(rows: list[dict[str, Any]]) -> list["_Chunk"]:
         following = ordered[i + 1] if i + 1 < len(ordered) and ordered[i + 1]["path"] == row["path"] else None
         end = max(row["page"], following["page"]) if following else row["page"]
         chunks.append(_Chunk(row["id"], row["page"], end,
-                             normalize((row["content"] or "") + (row["payload"] or ""))))
+                             normalize((row["content"] or "") + (row["payload"] or "")), row["path"]))
     return chunks
 
 
@@ -56,6 +56,7 @@ class _Chunk:
     start: int
     end: int
     text: str
+    path: str = ""
 
 
 @dataclass
@@ -63,9 +64,11 @@ class EvalResult:
     case: EvalCase
     answer: str = ""
     error: str = ""
-    gold_status: Literal["ok", "page_mismatch", "parse_lost", "n/a"] = "n/a"
+    gold_status: Literal["ok", "split", "page_mismatch", "parse_lost", "n/a"] = "n/a"
     gold_ids: list[int] = field(default_factory=list)
     hit_candidates: bool = False
+    hit_reranked: bool = False
+    hit_mmr: bool = False
     hit_context: bool = False
     hit_cited: bool = False
     verdict: str = ""
@@ -322,6 +325,8 @@ class Evaluator:
             result.gold_ids, result.gold_status = sorted(gold), status
             trace = result.trace
             result.hit_candidates = bool(gold & set(trace.get("candidates", [])))
+            result.hit_reranked = bool(gold & set(trace.get("reranked", [])))
+            result.hit_mmr = bool(gold & set(trace.get("mmr", [])))
             result.hit_context = bool(gold & set(trace.get("context", [])))
             result.hit_cited = bool(gold & set(trace.get("cited", [])))
         try:
@@ -331,12 +336,17 @@ class Evaluator:
         return result
 
     @staticmethod
-    def _gold(case: EvalCase, chunks: list[_Chunk]) -> tuple[set[int], Literal["ok", "page_mismatch", "parse_lost"]]:
+    def _gold(case: EvalCase, chunks: list[_Chunk]) -> tuple[set[int], Literal["ok", "split", "page_mismatch", "parse_lost"]]:
+        """chunks must be ordered by (path, index), as build_chunks returns them."""
         quote = normalize(case.quote)
         gold = {c.id for c in chunks if c.start <= case.page <= c.end and quote in c.text}
         if gold:
             return gold, "ok"
-        if any(quote in c.text for c in chunks):
+        pairs = [(a, b) for a, b in zip(chunks, chunks[1:]) if a.path == b.path and quote in a.text + b.text]
+        split = {c.id for a, b in pairs if a.start <= case.page <= b.end for c in (a, b)}
+        if split:
+            return split, "split"
+        if any(quote in c.text for c in chunks) or pairs:
             return set(), "page_mismatch"
         return set(), "parse_lost"
 
@@ -373,7 +383,7 @@ class Evaluator:
     @staticmethod
     def _summarize(name: str, results: list[EvalResult]) -> dict[str, Any]:
         answerable = [r for r in results if not r.case.negative and not r.error]
-        located = [r for r in answerable if r.gold_status == "ok"]
+        located = [r for r in answerable if r.gold_status in ("ok", "split")]
         negatives = [r for r in results if r.case.negative and not r.error]
         valid_negatives = [r for r in negatives if r.verdict != "bad_question"]
 
@@ -403,6 +413,8 @@ class Evaluator:
                 "n": len(answerable),
                 "gold_status": count(answerable, "gold_status"),
                 "recall_candidates": _rate([r.hit_candidates for r in located]),
+                "recall_reranked": _rate([r.hit_reranked for r in located]),
+                "recall_mmr": _rate([r.hit_mmr for r in located]),
                 "recall_context": _rate([r.hit_context for r in located]),
                 "recall_cited": _rate([r.hit_cited for r in located]),
                 "verdict": count(answerable, "verdict"),
@@ -427,11 +439,11 @@ class Evaluator:
         with open(f"{stem}.csv", "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["id", "negative", "book", "page", "question", "reference", "answer", "gold_status",
-                             "hit_candidates", "hit_context", "hit_cited", "verdict", "reason", "error"])
+                             "hit_candidates", "hit_reranked", "hit_mmr", "hit_context", "hit_cited", "verdict", "reason", "error"])
             for r in results:
                 c = r.case
                 writer.writerow([c.id, c.negative, c.book, c.page, c.question, c.reference, r.answer,
-                                 r.gold_status, r.hit_candidates, r.hit_context, r.hit_cited,
+                                 r.gold_status, r.hit_candidates, r.hit_reranked, r.hit_mmr, r.hit_context, r.hit_cited,
                                  r.verdict, r.reason, r.error])
         with open(f"{stem}.jsonl", "w", encoding="utf-8") as f:
             for r in results:

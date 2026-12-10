@@ -226,6 +226,8 @@ class Orchestrate:
         arr = [(d, s) for d, s in arr_all if s >= 0.3]
         if len(arr) < size:
             arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]
+        if self.trace is not None:
+            self.trace.setdefault("reranked", []).extend(d.id for d, _ in arr[:size])
         return arr[:size]
 
     def _mmr(self,data: list[tuple[QueryItem, float]], size: int,fusion:float):
@@ -247,6 +249,8 @@ class Orchestrate:
             if best_i is not None:
                 selected.append(best_i)
                 remained.remove(best_i)
+        if self.trace is not None:
+            self.trace.setdefault("mmr", []).extend(data[i][0].id for i in selected)
         return [data[i][0] for i in selected]
 
     async def _expand(self,data: list[QueryItem]):

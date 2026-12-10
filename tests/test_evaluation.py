@@ -1,6 +1,6 @@
 import unittest
 
-from source.evaluation import EvalCase, Evaluator, _Chunk, chunk_page_range, normalize
+from source.evaluation import EvalCase, Evaluator, _Chunk, build_chunks, normalize
 
 
 class NormalizeTest(unittest.TestCase):
@@ -12,11 +12,17 @@ class NormalizeTest(unittest.TestCase):
 
 
 class PageRangeTest(unittest.TestCase):
-    def test_single_page(self):
-        self.assertEqual(chunk_page_range(12, "plain text"), (12, 12))
+    @staticmethod
+    def row(id, page, index, path="/a/b.pdf"):
+        return {"id": id, "page": page, "index": index, "path": path, "content": "x", "payload": ""}
 
-    def test_spans_pages(self):
-        self.assertEqual(chunk_page_range(12, "a13b14c"), (12, 14))
+    def test_runs_until_next_chunk_page(self):
+        chunks = build_chunks([self.row(2, 14, 2), self.row(1, 12, 1), self.row(3, 14, 3)])
+        self.assertEqual([(c.id, c.start, c.end) for c in chunks], [(1, 12, 14), (2, 14, 14), (3, 14, 14)])
+
+    def test_does_not_cross_paths(self):
+        chunks = build_chunks([self.row(1, 12, 1, "/a/b.pdf"), self.row(2, 40, 1, "/c/b.pdf")])
+        self.assertEqual([(c.start, c.end) for c in chunks], [(12, 12), (40, 40)])
 
 
 class GoldTest(unittest.TestCase):
@@ -25,8 +31,7 @@ class GoldTest(unittest.TestCase):
                              quote="闭包会保留它们包含函数的作用域", reference="r")
 
     def test_hit_on_spanning_chunk(self):
-        chunk = _Chunk(1, *chunk_page_range(312, "x313闭包会保留它们包含函数的作用域"),
-                       normalize("x313闭包会保留它们 包含函数的作用域"))
+        chunk = _Chunk(1, 312, 313, normalize("x 闭包会保留它们 包含函数的作用域"))
         self.assertEqual(Evaluator._gold(self.case, [chunk]), ({1}, "ok"))
 
     def test_page_mismatch(self):

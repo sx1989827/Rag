@@ -37,6 +37,7 @@ class Orchestrate:
         self._client = AsyncOpenAI(api_key=API_KEY,base_url=BASE_URL)
         self._db = Database()
         self._route_info:RouterSchema|None=None
+        self.trace:dict[str, Any]|None=None
     def _replace_code(self,match: re.Match[str]):
         key = f"CODE_{len(self._codes) + 1}"
         self._codes[key] = match.group(1).strip()
@@ -54,6 +55,10 @@ class Orchestrate:
               f"sparse_only={len(merged) - len(dense)}")
         return list(merged.values())
     async def _output(self,data: list[QueryItem], question: str)->AsyncGenerator[OutputItem, None]:
+        if self.trace is not None:
+            self.trace["context"] = [item.id for item in data]
+            self.trace["context_text"] = [item.content[:800] for item in data]
+            self.trace["empty_context"] = not data
         if not data:
             self._last_chunks=[]
             yield OutputItem(type=OutputItemType.ANSWER, content="Not mentioned in the references.")
@@ -198,6 +203,8 @@ class Orchestrate:
         answer += "\n\n<details>\n<summary>References:</summary>\n\n"
         used_references.sort(key=lambda r: int(r.split("_")[1]))
         self._last_chunks = [self._references[r]["item"] for r in used_references if r in self._references]
+        if self.trace is not None:
+            self.trace["cited"] = [item.id for item in self._last_chunks]
         sorted_reference:dict[str,int]={}
         for reference_id in used_references:
             ref = self._references.get(reference_id)
@@ -213,6 +220,9 @@ class Orchestrate:
 
     async def _rerank(self,data: list[QueryItem], question: str, size: int):
         arr_all = await generate_rerank(question,data)
+        if self.trace is not None:
+            self.trace.setdefault("candidates", []).extend(item.id for item in data)
+            self.trace.setdefault("rerank_scores", []).extend((d.id, float(s)) for d, s in arr_all)
         arr = [(d, s) for d, s in arr_all if s >= 0.3]
         if len(arr) < size:
             arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]
@@ -273,6 +283,8 @@ class Orchestrate:
             self._last_chunks = []
             return
         print("query routing:", self._route_info)
+        if self.trace is not None:
+            self.trace["route"] = self._route_info.type
         if self._route_info.type=="chitchat":
             self._last_chunks = []
             yield OutputItem(type=OutputItemType.ANSWER,content=self._route_info.direct_reply)

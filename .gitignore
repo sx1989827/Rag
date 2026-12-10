@@ -11,3 +11,6 @@ test1.md
 .env
 /uploads
 .env
+
+# eval output
+/eval/results

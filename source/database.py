@@ -75,6 +75,16 @@ class Database:
             await cur.close()
             return [DatabaseItem(**item) for item in all_data]
 
+    async def query_book_chunks(self, filename: str) -> list[dict[str, Any]]:
+        suffix = "/" + filename
+        async with Database._pool.connection() as conn:
+            cur = await conn.execute(
+                "select id,page,type,content,payload from book_chunks where right(path, %s) = %s or path = %s",
+                (len(suffix), suffix, filename),
+            )
+            all_data = await cur.fetchall()
+            await cur.close()
+            return [dict(row) for row in all_data]
     async def expand(self,data: list[QueryItem])->list[QueryItem]:
         if not data:
             return []

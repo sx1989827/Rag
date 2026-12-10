@@ -14,6 +14,9 @@ BASE_URL=os.getenv("AGENT_BASE_URL")
 MODEL=os.getenv("AGENT_MODEL")
 MODEL_VLM=os.getenv("AGENT_VLM_MODEL")
 EMBED_MODEL=os.getenv("EMBED_MODEL")
+JUDGE_API_KEY=os.getenv("JUDGE_API_KEY")
+JUDGE_BASE_URL=os.getenv("JUDGE_BASE_URL")
+JUDGE_MODEL=os.getenv("JUDGE_MODEL")
 SYSTEM_PROMPT = """
 You are a strict retrieval-grounded assistant. You MUST respond with a single JSON object and nothing else.
 

@@ -19,6 +19,8 @@ from source.types import OutputItemType
 from source.util import is_toc_or_noise
 
 _PAGE_MARK = re.compile(r"(\d+)")
+_RUN_TIMEOUT = 300
+_JUDGE_TIMEOUT = 120
 
 
 def normalize(text: str) -> str:
@@ -191,7 +193,7 @@ class Evaluator:
         self._db = Database()
         self._gen_client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
         if JUDGE_API_KEY and JUDGE_BASE_URL and JUDGE_MODEL:
-            self._judge_client = AsyncOpenAI(api_key=JUDGE_API_KEY, base_url=JUDGE_BASE_URL)
+            self._judge_client = AsyncOpenAI(api_key=JUDGE_API_KEY, base_url=JUDGE_BASE_URL, timeout=60, max_retries=2)
             self._judge_model = JUDGE_MODEL
         else:
             print("warning: JUDGE_* not set, judging with the answering model (scores will be biased)")
@@ -290,6 +292,7 @@ class Evaluator:
             if not rows:
                 print(f"warning: no chunks in database for {book}")
             chunks[book] = build_chunks(rows)
+        self._total, self._finished = len(cases), 0
         results = await asyncio.gather(*(self._eval_case(c, chunks.get(c.book, [])) for c in cases))
         summary = self._summarize(name, results)
         self._write(name, results, summary)
@@ -305,19 +308,25 @@ class Evaluator:
             for _ in range(2):
                 orchestrate = Orchestrate()
                 orchestrate.trace = {}
-                answer = ""
-                try:
+                answer: list[str] = [""]
+
+                async def consume():
                     async for item in orchestrate.process(case.question):
                         if item.type == OutputItemType.ANSWER:
-                            answer = item.content
+                            answer[0] = item.content
+
+                try:
+                    await asyncio.wait_for(consume(), _RUN_TIMEOUT)
                     result.error = ""
                     break
+                except TimeoutError:
+                    result.error = f"pipeline timeout after {_RUN_TIMEOUT}s"
                 except Exception as e:
                     result.error = repr(e)
-            result.answer = answer.split("<details>")[0].strip()
+            result.answer = answer[0].split("<details>")[0].strip()
             result.trace = orchestrate.trace or {}
-        print(f"done {case.id}" + (f" error: {result.error}" if result.error else ""))
         if result.error:
+            self._progress(case, f"error: {result.error}")
             return result
 
         if not case.negative:
@@ -330,10 +339,17 @@ class Evaluator:
             result.hit_context = bool(gold & set(trace.get("context", [])))
             result.hit_cited = bool(gold & set(trace.get("cited", [])))
         try:
-            await self._judge(result)
+            await asyncio.wait_for(self._judge(result), _JUDGE_TIMEOUT)
+        except TimeoutError:
+            result.verdict, result.reason = "judge_error", f"judge timeout after {_JUDGE_TIMEOUT}s"
         except Exception as e:
             result.verdict, result.reason = "judge_error", repr(e)
+        self._progress(case, result.verdict)
         return result
+
+    def _progress(self, case: EvalCase, status: str) -> None:
+        self._finished += 1
+        print(f"[{self._finished}/{self._total}] {case.id}: {status}")
 
     @staticmethod
     def _gold(case: EvalCase, chunks: list[_Chunk]) -> tuple[set[int], Literal["ok", "split", "page_mismatch", "parse_lost"]]:

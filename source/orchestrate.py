@@ -9,7 +9,7 @@ from openai.types.chat import ChatCompletionMessageParam, ChatCompletionSystemMe
 from openai.types.shared_params.response_format_json_schema import JSONSchema, ResponseFormatJSONSchema
 
 from source.config import BASE_URL, API_KEY, MODEL, MODEL_VLM, ROUTER_SYSTEM_PROMPT, ROUTER_USER_PROMPT, \
-    SCHEMA, RouterSchema, STATIC_ADDRESS
+    SCHEMA, RouterSchema, STATIC_ADDRESS, OFFLINE
 from openai import AsyncOpenAI
 import json
 from urllib.parse import quote
@@ -41,7 +41,7 @@ class Orchestrate:
     def _replace_code(self,match: re.Match[str]):
         key = f"CODE_{len(self._codes) + 1}"
         self._codes[key] = match.group(1).strip()
-        return f"\n\n[{key}]\n\n"
+        return f"\n\nCode Id:[{key}]\n<code>\n{self._codes[key]}\n</code>\n\n"
 
     async def _query(self,question: str, top_k: int):
         await self._db.connect()
@@ -223,9 +223,14 @@ class Orchestrate:
         if self.trace is not None:
             self.trace.setdefault("candidates", []).extend(item.id for item in data)
             self.trace.setdefault("rerank_scores", []).extend((d.id, float(s)) for d, s in arr_all)
-        arr = [(d, s) for d, s in arr_all if s >= 0.3]
-        if len(arr) < size:
-            arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]
+        if OFFLINE:
+            arr = [(d, s) for d, s in arr_all if s >= 0.3]
+            if len(arr) < size:
+                arr = [(d, s) for d, s in arr_all if s >= 0.03][:size]
+        else:
+            arr = [(d, s) for d, s in arr_all if s >= 0.6]
+            if len(arr) < 3:
+                arr = arr_all[:3]
         if self.trace is not None:
             self.trace.setdefault("reranked", []).extend(d.id for d, _ in arr[:size])
         return arr[:size]

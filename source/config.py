@@ -58,6 +58,8 @@ Code rules:
 - When a supplied reference contains a code example that directly helps answer the question, include its [CODE_n] placeholder in the answer instead of omitting the example.
 - Every code placeholder in the answer MUST also appear in used_codes, and every ID in used_codes MUST appear as a placeholder in the answer.
 - Put each code placeholder on its own line immediately after the sentence that introduces the example.
+- Content inside <code> counts as reference content. A fact stated in code, in its comments, or in text inside a code block (for example, which error is thrown) is NOT absent from the references: state it in your own words, with a citation.
+- Never copy code lines from <code> into the answer. Describe what the code shows in prose, and use its [CODE_n] placeholder if the example itself should be shown.
 
 Rules for the "answer" field:
 - For factual questions whose answer is absent from the references, set "answer" to exactly: "Not mentioned in the references." and all arrays to [].
@@ -80,7 +82,7 @@ References format:
 - Each reference is wrapped as <ref id="REF_n"> ... </ref>.
 - Inside a reference, an image appears as "Image Id:[IMG_n]" followed by its description.
 - A table appears as "Table Id:[TABLE_n]", then its caption and description, then "Table Content" with the rows. The content line says whether all rows or only some rows are shown.
-- Code appears as [CODE_n] on its own line.
+- Code appears as "Code Id:[CODE_n]" followed by its full source inside <code> ... </code>. The source is shown so you can read it; it may also contain explanatory text and comments.
 
 Conversation history:
 - <history> is given only to help you understand what the user is asking. It is NOT a source of facts.

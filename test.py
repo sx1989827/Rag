@@ -15,11 +15,7 @@ async def run():
     # pool.shutdown()
     obj = Rag()
     #await obj.prepare('/Users/sunxin/Downloads/《屌丝传》（全本七十六章）.pdf')
-    async for content in obj.question("js里面闭包是什么意思呢?"):
-        if content.type==OutputItemType.ANSWER:
-            with open("test1.md", "w", encoding="utf-8") as f:
-                f.write(content.content)
-    async for content in obj.question("它和匿名函数又有什么区别呢?"):
+    async for content in obj.question("Symbol.keyFor()方法如果传入的不是一个符号，会发生什么？"):
         if content.type==OutputItemType.ANSWER:
             with open("test.md", "w", encoding="utf-8") as f:
                 f.write(content.content)

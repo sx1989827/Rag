@@ -19,7 +19,7 @@ from source.types import OutputItemType
 from source.util import is_toc_or_noise
 
 _PAGE_MARK = re.compile(r"(\d+)")
-_RUN_TIMEOUT = 300
+_RUN_TIMEOUT = 180
 _JUDGE_TIMEOUT = 120
 
 
@@ -190,6 +190,7 @@ class Evaluator:
         self._dir.mkdir(parents=True, exist_ok=True)
         self.cases_path = self._dir / "cases.jsonl"
         self._sem = asyncio.Semaphore(concurrency)
+        self._judge_sem = asyncio.Semaphore(concurrency)
         self._db = Database()
         self._gen_client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
         if JUDGE_API_KEY and JUDGE_BASE_URL and JUDGE_MODEL:
@@ -339,7 +340,7 @@ class Evaluator:
             result.hit_context = bool(gold & set(trace.get("context", [])))
             result.hit_cited = bool(gold & set(trace.get("cited", [])))
         try:
-            await asyncio.wait_for(self._judge(result), _JUDGE_TIMEOUT)
+            await self._judge(result)
         except TimeoutError:
             result.verdict, result.reason = "judge_error", f"judge timeout after {_JUDGE_TIMEOUT}s"
         except Exception as e:
@@ -388,10 +389,10 @@ class Evaluator:
         result.reason = out.reason
 
     async def _judge_call[T: BaseModel](self, schema: type[T], prompt: str) -> T:
-        async with self._sem:
-            resp = await self._judge_client.chat.completions.create(
+        async with self._judge_sem:
+            resp = await asyncio.wait_for(self._judge_client.chat.completions.create(
                 model=self._judge_model, messages=[{"role": "user", "content": prompt}],
-                temperature=0, response_format={"type": "json_object"})
+                temperature=0, response_format={"type": "json_object"}), _JUDGE_TIMEOUT)
         return schema.model_validate_json(resp.choices[0].message.content or "")
 
     # ---------- summary ----------

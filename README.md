@@ -135,4 +135,4 @@ uv run evaluate.py run --name my-change
 
 ## Deployment
 
-The live demo runs the backend on AWS EC2 (Sydney) as a systemd service, with uvicorn behind a reverse proxy, the index in Neon Postgres, the Next.js frontend on Vercel, and DNS on Cloudflare. Parsing runs on the server; embeddings, reranking and generation use Qwen cloud APIs.
+The live demo runs the backend on AWS EC2 (Sydney) as a systemd service, with uvicorn behind Caddy, which terminates TLS, the index in Neon Postgres, the Next.js frontend on Vercel, and DNS on Cloudflare. Parsing runs on the server; embeddings, reranking and generation use Qwen cloud APIs.
